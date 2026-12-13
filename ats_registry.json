@@ -34,8 +34,8 @@
       "name": "Gigs",
       "platform": "greenhouse",
       "slug": "gigs",
-      "status": "verified",
-      "confirmed_by": "имя организации на платформе: Gigs"
+      "status": "rejected",
+      "confirmed_by": "13.12.2026: доска закрыта (HTTP 404), компания переехала на Ashby"
     },
     {
       "name": "Treatwell",
@@ -62,8 +62,9 @@
       "name": "Gigs",
       "platform": "ashby",
       "slug": "gigs",
-      "status": "review",
-      "confirmed_by": "вторая доска той же компании? Подтверждена Greenhouse-доска; эту не берём, чтобы не задвоить"
+      "status": "verified",
+      "confirmed_by": "13.12.2026: 37 вакансий, полное название Gigs в 10 из 10 описаний",
+      "checked": "2026-12-13"
     },
     {
       "name": "Revel Robotics",
@@ -239,6 +240,54 @@
       "slug": "emagine",
       "status": "verified",
       "confirmed_by": "полное название в описаниях: 79 раз"
+    },
+    {
+      "name": "JetBrains",
+      "platform": "greenhouse",
+      "slug": "jetbrains",
+      "status": "verified",
+      "confirmed_by": "20.10.2026: публичный API, company_name=JetBrains во всех 54 записях; проверено в браузере",
+      "checked": "2026-10-20"
+    },
+    {
+      "name": "Wargaming",
+      "platform": "greenhouse",
+      "slug": "wargamingen",
+      "status": "verified",
+      "confirmed_by": "20.10.2026: публичный API, company_name=Wargaming во всех 47 записях; проверено в браузере",
+      "checked": "2026-10-20"
+    },
+    {
+      "name": "Sperasoft",
+      "platform": "workable",
+      "slug": "sperasoft",
+      "status": "verified",
+      "confirmed_by": "20.10.2026: публичный API, name=Sperasoft в ответе widget API; проверено в браузере",
+      "checked": "2026-10-20"
+    },
+    {
+      "name": "Nebius",
+      "platform": "greenhouse",
+      "slug": "nebius",
+      "status": "verified",
+      "confirmed_by": "13.12.2026: публичный API (330 записей), company_name=Nebius во всех записях и 10/10 описаний",
+      "checked": "2026-12-13"
+    },
+    {
+      "name": "Flo Health",
+      "platform": "greenhouse",
+      "slug": "flohealth",
+      "status": "verified",
+      "confirmed_by": "13.12.2026: публичный API (39 записей), company_name=Flo Health во всех записях",
+      "checked": "2026-12-13"
+    },
+    {
+      "name": "Linear",
+      "platform": "ashby",
+      "slug": "linear",
+      "status": "verified",
+      "confirmed_by": "13.12.2026: публичный API (30 записей), полное название Linear в 10/10 описаний",
+      "checked": "2026-12-13"
     }
   ]
 }

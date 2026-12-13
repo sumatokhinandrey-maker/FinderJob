@@ -28,15 +28,31 @@ from finderjob import profile as prof, store, taxonomy  # noqa: E402
 from sources import linkedin  # noqa: E402
 
 # По две страны за запуск: четыре запуска в сутки обходят весь список
-# дважды, и ни один прогон не делает больше горстки запросов.
+# по кругу, и ни один прогон не делает больше горстки запросов.
 PLACES_PER_RUN = 2
+SLOTS_PER_DAY = 4
 LOOKBACK_DAYS = 14
+
+
+def pick_window(items: list[str], count: int, slot: int,
+                day_ordinal: int | None = None) -> list[str]:
+    """Очередное окно по кругу с учётом дня и слота, чтобы обходить весь список,
+    а не одни и те же первые элементы."""
+    unique = list(dict.fromkeys(items))
+    if not unique:
+        return []
+    if len(unique) <= count:
+        return unique
+    ordinal = date.today().toordinal() if day_ordinal is None else day_ordinal
+    run_index = ordinal * SLOTS_PER_DAY + slot
+    start = (run_index * count) % len(unique)
+    return [unique[(start + i) % len(unique)] for i in range(count)]
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Сбор LinkedIn в запас")
     parser.add_argument("--slot", type=int, default=0,
-                        help="номер запуска за сутки: сдвигает список стран")
+                        help="номер запуска за сутки: сдвигает список стран и запросов")
     parser.add_argument("--dry-run", action="store_true",
                         help="не писать в хранилище")
     args = parser.parse_args()
@@ -55,15 +71,14 @@ def main() -> int:
         print("По этим профессиям у linkedin маршрутов нет.")
         return 0
 
-    names = list(linkedin.GEO)
-    start = (args.slot * PLACES_PER_RUN) % len(names)
-    chosen = [names[(start + i) % len(names)] for i in range(PLACES_PER_RUN)]
+    chosen = pick_window(list(linkedin.GEO), PLACES_PER_RUN, args.slot)
+    queries = pick_window(routes, linkedin.MAX_QUERIES, args.slot)
     print(f"Запуск {args.slot}: страны {', '.join(chosen)}")
-    print(f"Запросы: {', '.join(routes[:linkedin.MAX_QUERIES])}")
+    print(f"Запросы: {', '.join(queries)}")
 
     since = (date.today() - timedelta(days=LOOKBACK_DAYS)).isoformat()
     found = linkedin.fetch(
-        since, routes=routes, geo_ids=[linkedin.GEO[name] for name in chosen]
+        since, routes=queries, geo_ids=[linkedin.GEO[name] for name in chosen]
     )
     print(f"Собрано: {len(found)}")
     if not found:

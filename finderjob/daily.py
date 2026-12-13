@@ -75,13 +75,14 @@ def deliver(user: dict, vacancies: list, cap: int = 0,
     prof.migrate(user["profile"])
     passed, rejected = core.apply_filters(vacancies, prof.to_filters(user["profile"]))
     seen = user.get("seen") or {}
-    fresh = core.only_new(passed, seen)
+    fresh = core.cap_source(core.only_new(passed, seen))
     tail = 0
     if cap and len(fresh) > cap:
         fresh.sort(key=lambda v: v.posted_at, reverse=True)
         fresh, tail = fresh[:cap], len(fresh) - cap
 
-    pages = core.build_pages(fresh, prof.roles_of(user["profile"]))
+    beta = core.is_beta(user.get("chat_id"))
+    pages = core.build_pages(fresh, prof.roles_of(user["profile"]), beta=beta)
     if tail:
         pages[-1] += (
             f"\n\nЕщё {tail} " + core._plural(tail)
@@ -100,7 +101,7 @@ def deliver(user: dict, vacancies: list, cap: int = 0,
         return len(fresh)
 
     store.save_digest(user["chat_id"], pages)
-    tg.send(user["chat_id"], digest, core.digest_keyboard(0, len(pages)))
+    tg.send(user["chat_id"], digest, core.digest_keyboard(0, len(pages), beta=beta))
     if claim:
         # Ставим отметку сразу после ответа Telegram: ошибки статистики или
         # сохранения seen не должны превращаться в повторное сообщение.

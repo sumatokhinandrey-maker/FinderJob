@@ -36,7 +36,15 @@ DELAY_SEC = 0.5
 
 # Большие компании (у Accor тысячи вакансий) SmartRecruiters ищет сам:
 # спрашиваем по слову на направление, а не тянем всё подряд.
-SR_QUERY = {"design": "designer", "dev": "developer", "product": "product", "content": "content"}
+SR_QUERY = {
+    "design": "designer",
+    "dev": "developer",
+    "product": "product",
+    "content": "marketing",
+    "sales": "sales",
+    "hr": "recruiter",
+    "finance": "finance",
+}
 
 
 def _get(url: str, timeout: int = 20) -> object:

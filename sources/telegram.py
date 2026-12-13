@@ -51,8 +51,16 @@ _BR_RE = re.compile(r"<br\s*/?>", re.I)
 # Пост может быть анонсом эфира, рекламой курса или статьёй. Вакансию узнаём
 # по словам, которыми её объявляют: без этого в дайджест поедет всё подряд.
 _JOB_RE = re.compile(
-    r"\b(ищем|ищу|вакансия|вакансии|требуется|в команду|ищется|"
+    r"\b(ищем|ищу|вакансия|вакансии|требуется|в команду|ищется|в поисках|в писках|"
     r"hiring|we are looking|открыта позиция)\b",
+    re.I,
+)
+
+# Резюме соискателей и рекламные посты про папки/тарифы размещения.
+_SKIP_POST_RE = re.compile(
+    r"(#резюме|#ищуработу|#ищу_работу|#cv\b|\bищу работу\b|\bв поиске работы\b|"
+    r"\bрассмотрю предложения\b|всё в одной папке|подборка каналов|"
+    r"размещение вакансий в )",
     re.I,
 )
 
@@ -80,10 +88,33 @@ def _lines(fragment: str) -> list[str]:
 # бывает болтовнёй («опять вакансия... не устали?»), поэтому берём не её,
 # а первую строку, где роль действительно названа.
 _ROLE_RE = re.compile(
-    r"(дизайн\w*|designer|разработчик|developer|аналитик|analyst|"
-    r"копирайт\w*|редактор|маркетолог|менеджер|manager|тестировщик|qa)",
+    r"(дизайн\w*|designer|разработчик|developer|engineer|инженер|аналитик|analyst|"
+    r"копирайт\w*|редактор|маркетолог|менеджер|manager|тестировщик|qa|"
+    r"рекрутер|recruiter|сорсер|sourcer|\bhr\b|бухгалтер|финанс\w*|account|"
+    r"sales|продаж|иллюстратор|artist|research\w*|исследовател\w*|видеомонтаж\w*)",
     re.I,
 )
+
+
+def _pin_card(lines: list[str]) -> tuple[str, str | None, str | None] | None:
+    """Короткая карточка формата @ux_jobs: «Роль / Компания / 📍Место»."""
+    head = lines[:5]
+    pin_idx = next((i for i, line in enumerate(head) if line.startswith("📍")), -1)
+    if pin_idx < 1:
+        return None
+    title = head[0].lstrip("#•—–-✨🚀🔥💚🎮 ").strip()
+    if len(title) < 4 or title.startswith("#") or not _ROLE_RE.search(title):
+        return None
+    company = None
+    if pin_idx >= 2 and not head[1].startswith(("#", "📍", "http")):
+        cand = head[1].strip()
+        if 1 < len(cand) <= 40:
+            company = cand
+    raw_place = head[pin_idx].lstrip("📍 ").strip()
+    city = None
+    if raw_place and not (_REMOTE_RE.search(raw_place) or _HYBRID_RE.search(raw_place)):
+        city = raw_place.split(",")[0].strip() or None
+    return title, company, city
 
 def _title_of(lines: list[str]) -> str | None:
     """Название вакансии из поста.
@@ -156,7 +187,9 @@ def collect(since: str, limit: int | None = None,
             routes: list[str] | None = None) -> list[Vacancy]:
     """Посты-вакансии из каналов, опубликованные начиная с даты since."""
     out: list[Vacancy] = []
-    for channel in routes or DEFAULT_ROUTES:
+    seen_posts: set[str] = set()
+    channels = list(dict.fromkeys(routes or DEFAULT_ROUTES))
+    for channel in channels:
         try:
             page = _fetch(BASE + channel)
         except (urllib.error.URLError, TimeoutError) as exc:
@@ -170,26 +203,36 @@ def collect(since: str, limit: int | None = None,
             continue
 
         for post_id, fragment, posted in found:
-            if posted[:10] < since:
+            if post_id in seen_posts or posted[:10] < since:
                 continue
             lines = _lines(fragment)
             if not lines:
                 continue
             full = " ".join(lines)
-            if not _JOB_RE.search(full):
-                continue          # анонс, реклама курса или статья
-            title = _title_of(lines)
-            if not title:
-                continue
+            if _SKIP_POST_RE.search(full):
+                continue          # резюме соискателя или реклама папок/размещения
+            card = _pin_card(lines)
+            if card:
+                title, card_company, city = card
+                company = card_company or _company_of(title, channel)
+            else:
+                if not _JOB_RE.search(full):
+                    continue      # анонс, реклама курса или статья
+                title = _title_of(lines)
+                if not title:
+                    continue
+                company = _company_of(title, channel)
+                city = None
+            seen_posts.add(post_id)
             out.append(Vacancy(
                 id=f"telegram:{post_id}",
                 source="telegram",
                 title=title,
-                company=_company_of(title, channel),
+                company=company,
                 grade=None,
                 salary=None,
                 work_format=_format_of(full),
-                city=None,
+                city=city,
                 country=None,
                 url=f"https://t.me/{post_id}",
                 posted_at=posted[:10],

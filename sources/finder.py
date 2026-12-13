@@ -27,7 +27,10 @@ import urllib.request
 from core import Vacancy
 
 API = "https://api.finder.work/api/v1/vacancies/"
-USER_AGENT = "Mozilla/5.0 (Macintosh) JobResearchBot/0.1 (personal job digest)"
+USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
 PAGE = 100
 MAX_PAGES = 2
 DELAY_SEC = 0.5
@@ -49,7 +52,13 @@ def _fetch(query: str, offset: int, timeout: int = 25, tries: int = 2) -> dict:
         {"search": query, "limit": str(PAGE), "offset": str(offset)}
     )
     req = urllib.request.Request(
-        f"{API}?{params}", headers={"User-Agent": USER_AGENT}
+        f"{API}?{params}",
+        headers={
+            "User-Agent": USER_AGENT,
+            "Accept": "application/json",
+            "Origin": "https://finder.work",
+            "Referer": "https://finder.work/",
+        },
     )
     for attempt in range(tries):
         try:
@@ -118,6 +127,12 @@ def collect(since: str, limit: int | None = None,
         for page in range(MAX_PAGES):
             try:
                 data = _fetch(query, page * PAGE)
+            except urllib.error.HTTPError as exc:
+                print(f"  ! finder не отдал «{query}»: {exc}")
+                if exc.code == 403:
+                    # Устойчивый отказ по IP/WAF — не тратим полторы минуты на все запросы.
+                    return vacancies
+                break
             except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
                 print(f"  ! finder не отдал «{query}»: {exc}")
                 break

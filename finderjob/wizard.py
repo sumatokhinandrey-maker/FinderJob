@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import re
 
+import core
 from finderjob import icons
 from finderjob import profile as prof
 from finderjob import taxonomy
 
 STEPS = ["direction", "role", "grade", "salary", "format", "region"]
+BETA_DIRECTIONS = {"sales", "hr", "finance"}
 
 # Слово согласуется с существительным шага: «Зарплата — любая», но
 # «Формат работы — любой». У grade и direction кнопки нет вовсе.
@@ -77,7 +79,8 @@ QUESTIONS = {
     ),
     "sources": (
         "<b>Источники</b>\n\nИсточники вакансий. "
-        "По умолчанию включены все подключённые источники."
+        "По умолчанию включены все площадки, кроме зарубежного LinkedIn — "
+        "его можно подключить отдельно."
     ),
 }
 
@@ -100,6 +103,10 @@ def _all_sources() -> list[str]:
     return [k for k, v in taxonomy.sources().items() if v.get("status") == "connected"]
 
 
+def _default_sources() -> list[str]:
+    return [k for k in _all_sources() if k not in core.OPT_IN_SOURCES]
+
+
 def _toggle_from_all(profile: dict, field: str, value: str, everything: list[str]) -> None:
     """Снять один пункт там, где по умолчанию включено всё.
 
@@ -117,10 +124,10 @@ def _toggle_from_all(profile: dict, field: str, value: str, everything: list[str
 
 
 def _set_sources(profile: dict, selected: list[str]) -> bool:
-    """Не даём снять все источники; пустой список в старых профилях значит все."""
+    """Не даём снять все источники; пустой список значит базовый набор без opt-in."""
     if not selected:
         return False
-    profile["sources"] = [] if set(selected) == set(_all_sources()) else selected
+    profile["sources"] = [] if set(selected) == set(_default_sources()) else selected
     return True
 
 
@@ -171,12 +178,13 @@ def _tail(step: str, profile: dict, mode: str) -> list[list[dict]]:
     return rows
 
 
-def keyboard(step: str, profile: dict, mode: str) -> list[list[dict]]:
+def keyboard(step: str, profile: dict, mode: str, *, beta: bool = False) -> list[list[dict]]:
     if step == "direction":
         chosen = prof.directions_of(profile)
         buttons = [
             _button(f"{CHECK if key in chosen else ''}{body['label']}", f"td:{key}")
             for key, body in taxonomy.roles().items()
+            if beta or key not in BETA_DIRECTIONS or key in chosen
         ]
         return _rows(buttons) + _tail(step, profile, mode)
 
@@ -209,7 +217,7 @@ def keyboard(step: str, profile: dict, mode: str) -> list[list[dict]]:
         # Рядом с каждой площадкой — что она даст именно по твоим профессиям.
         # Без этого можно выбрать фронтенд вместе с designer.ru и ждать
         # вакансий, которых оттуда не будет никогда.
-        chosen = profile.get("sources") or _all_sources()
+        chosen = profile.get("sources") or _default_sources()
         fits = taxonomy.coverage(prof.roles_of(profile))
         buttons = []
         for group, body in SOURCE_GROUPS.items():
@@ -297,11 +305,11 @@ def input_keyboard(step: str) -> list[list[dict]]:
     return [[_button("Назад", f"ca:{step}")]]
 
 
-def render(step: str, profile: dict, mode: str) -> tuple[str, list[list[dict]]]:
+def render(step: str, profile: dict, mode: str, *, beta: bool = False) -> tuple[str, list[list[dict]]]:
     body = QUESTIONS[step]
     if mode != "setup":
         body = re.sub(r"Шаг \d+ из \d+[.·] ", "", body, count=1)
-    return body, keyboard(step, profile, mode)
+    return body, keyboard(step, profile, mode, beta=beta)
 
 
 def render_settings(
@@ -317,8 +325,8 @@ def render_review(profile: dict) -> tuple[str, list[list[dict]]]:
     return prof.summary(profile) + "\n\n" + REVIEW_PROMPT, done_keyboard()
 
 
-def render_more(profile: dict) -> tuple[str, list[list[dict]]]:
-    return QUESTIONS["sources"], keyboard("sources", profile, "edit")
+def render_more(profile: dict, *, beta: bool = False) -> tuple[str, list[list[dict]]]:
+    return QUESTIONS["sources"], keyboard("sources", profile, "edit", beta=beta)
 
 
 def render_format_region() -> tuple[str, list[list[dict]]]:
@@ -388,7 +396,7 @@ def apply(data: str, user: dict) -> str | None:
     elif data.startswith("trg:"):
         _toggle_from_all(profile, "regions", data[4:], [v for v, _ in prof.REGIONS])
     elif data.startswith("tsrc:"):
-        current = profile.get("sources") or _all_sources()
+        current = profile.get("sources") or _default_sources()
         updated = list(current)
         _toggle(updated, data[5:])
         if not _set_sources(profile, updated):
@@ -397,7 +405,7 @@ def apply(data: str, user: dict) -> str | None:
         group = SOURCE_GROUPS.get(data[8:])
         if group:
             available = [key for key in group["sources"] if key in _all_sources()]
-            current = profile.get("sources") or _all_sources()
+            current = profile.get("sources") or _default_sources()
             if all(key in current for key in available):
                 updated = [key for key in current if key not in available]
                 if not _set_sources(profile, updated):

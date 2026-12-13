@@ -79,11 +79,18 @@ class DailyTests(unittest.TestCase):
             send.assert_not_called()
 
     def test_old_pool_never_sends(self):
-        with patch.object(store, "load_pool", return_value=([{"id": "x"}], "2000-01-01")), \
+        with patch.object(daily, "send_window_open", return_value=True), \
+             patch.object(store, "load_pool", return_value=([{"id": "x"}], "2000-01-01")), \
              patch.object(daily.tg, "send") as send:
             with self.assertRaisesRegex(RuntimeError, "Нет подготовленных"):
                 daily.send_prepared()
             send.assert_not_called()
+
+    def test_closed_window_skips_send(self):
+        with patch.object(daily, "send_window_open", return_value=False), \
+             patch.object(store, "load_pool") as load_pool:
+            self.assertEqual(daily.send_prepared(), (0, 0))
+            load_pool.assert_not_called()
 
     def test_retry_sends_only_unfinished_user(self):
         redis = MemoryRedis()
@@ -100,7 +107,8 @@ class DailyTests(unittest.TestCase):
             store.finish_delivery(chat_id, day, claim, True)
             return 3
 
-        with patch.object(store, "_command", side_effect=redis.command), \
+        with patch.object(daily, "send_window_open", return_value=True), \
+             patch.object(store, "_command", side_effect=redis.command), \
              patch.object(store, "load_pool", return_value=([{}], day)), \
              patch.object(store, "all_users", return_value=users), \
              patch.object(daily.core, "from_rows", return_value=[object()]), \

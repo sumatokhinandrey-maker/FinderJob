@@ -90,9 +90,44 @@ class NavigationTests(unittest.TestCase):
         self.assertNotIn("digest_message_id", user)
 
     def test_digest_only_shows_page_navigation(self):
+        self.assertTrue(core.is_beta(341911274))
+        self.assertFalse(core.is_beta(42))
+        self.assertEqual(core.PER_PAGE, 8)
+        self.assertEqual(core.LEGACY_PER_PAGE, 10)
         self.assertEqual(core.digest_keyboard(0, 1), [])
-        keyboard = core.digest_keyboard(0, 2)
-        self.assertEqual(keyboard[0][0]["callback_data"], "dg:1")
+        self.assertEqual(core.digest_keyboard(0, 1, beta=True), [])
+
+        # Обычным подписчикам — прежняя навигация без изменений
+        legacy = core.digest_keyboard(0, 2, beta=False)
+        self.assertEqual(legacy, [[{"text": "Далее →", "callback_data": "dg:1"}]])
+
+        # Аккаунту Андрея (beta=True) — кликабельные страницы до 8 в ряду + счётчик со стрелками
+        keyboard = core.digest_keyboard(0, 2, beta=True)
+        self.assertEqual(
+            keyboard[0],
+            [
+                {"text": "1", "callback_data": "dg:here"},
+                {"text": "2", "callback_data": "dg:1"},
+            ],
+        )
+        self.assertEqual(
+            keyboard[1],
+            [
+                {"text": "1 / 2", "callback_data": "dg:here"},
+                {"text": "❯", "callback_data": "dg:1"},
+            ],
+        )
+        many = core.digest_keyboard(0, 19, beta=True)
+        self.assertEqual([b["text"] for b in many[0]], [str(i) for i in range(1, 9)])
+        self.assertEqual([b["text"] for b in many[1]], ["1 / 19", "❯"])
+        mid = core.digest_keyboard(10, 19, beta=True)
+        self.assertEqual(len(mid[0]), 8)
+        self.assertIn("11", [b["text"] for b in mid[0]])
+        self.assertEqual([b["text"] for b in mid[1]], ["❮", "11 / 19", "❯"])
+
+        # В мастере новые направления тоже видит только beta-аккаунт
+        self.assertEqual(len([b for r in wizard.keyboard("direction", profile.blank(), "setup", beta=False) for b in r]), 4)
+        self.assertEqual(len([b for r in wizard.keyboard("direction", profile.blank(), "setup", beta=True) for b in r]), 7)
         self.assertFalse(any(button["callback_data"] == "filters:open"
                              for row in keyboard for button in row))
 
@@ -291,6 +326,62 @@ class NavigationTests(unittest.TestCase):
             call.assert_any_call("setChatMenuButton", menu_button={"type": "default"})
             call.assert_any_call("deleteMyCommands", scope={"type": "chat", "chat_id": 42})
             send.assert_not_called()
+
+    def test_linkedin_is_opt_in_rotated_and_capped(self):
+        import linkedin_sync
+        item = core.Vacancy(
+            id="linkedin:1", source="linkedin", title="Product Designer",
+            company="Acme", grade=None, salary=None, work_format="remote",
+            city="London", country=None, url="https://linkedin.com/jobs/view/1",
+            posted_at="2026-12-13", experience_months=None, description="", skills="",
+        )
+        blank = profile.blank()
+        # По умолчанию LinkedIn выключен и в фильтре, и на кнопке источников
+        self.assertEqual(core.check(item, profile.to_filters(blank)), "source")
+        src_kb = wizard.keyboard("sources", blank, "edit")
+        li_btn = next(b for row in src_kb for b in row if b["callback_data"] == "tsrcgrp:linkedin")
+        self.assertFalse(li_btn["text"].startswith("✓ "))
+
+        # Включаем LinkedIn кнопкой — начинает проходить и виден в сводке
+        wizard.apply("tsrcgrp:linkedin", {"profile": blank})
+        self.assertIsNone(core.check(item, profile.to_filters(blank)))
+        self.assertIn("все, LinkedIn", profile.summary(blank))
+
+        # Лимит доли LinkedIn в одном дайджесте — не более 8 карточек
+        batch = [
+            core.replace(item, id=f"linkedin:{i}", posted_at=f"2026-12-{i:02d}")
+            for i in range(1, 15)
+        ] + [core.replace(item, id="hh:1", source="hh")]
+        capped = core.cap_source(batch)
+        self.assertEqual(sum(1 for v in capped if v.source == "linkedin"), 8)
+        self.assertEqual(sum(1 for v in capped if v.source == "hh"), 1)
+
+        # Ротация запросов в linkedin_sync обходит все роли, а не застревает на первых трёх
+        routes = [f"role-{i}" for i in range(10)]
+        covered = set()
+        for slot in range(4):
+            covered.update(linkedin_sync.pick_window(routes, 3, slot, day_ordinal=100))
+        self.assertEqual(len(covered), 10)
+
+    def test_expanded_sources_geo_and_telegram_cards(self):
+        import json
+        from pathlib import Path
+        from finderjob import geo
+        from sources import telegram as tg_src
+
+        self.assertEqual(geo.where("Nicosia"), "abroad")
+        self.assertEqual(geo.where("Porto"), "abroad")
+
+        card = tg_src._pin_card(["User Research Trainee", "Infineon", "📍Porto"])
+        self.assertEqual(card, ("User Research Trainee", "Infineon", "Porto"))
+        self.assertTrue(tg_src._SKIP_POST_RE.search("#резюме Ищу работу UX/UI дизайнером"))
+
+        root = Path(core.__file__).resolve().parent
+        roles = json.loads((root / "roles.json").read_text("utf-8"))["directions"]
+        self.assertEqual(len(roles), 7)
+        registry = json.loads((root / "ats_registry.json").read_text("utf-8"))["companies"]
+        keys = [(c["platform"], c["slug"]) for c in registry]
+        self.assertEqual(len(keys), len(set(keys)))
 
 
 if __name__ == "__main__":

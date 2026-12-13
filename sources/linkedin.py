@@ -36,17 +36,16 @@ from core import Vacancy
 API = ("https://www.linkedin.com/jobs-guest/jobs/api/"
        "seeMoreJobPostings/search")
 USER_AGENT = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-              "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36")
+              "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 PAGE = 10
-# Две страницы вместо четырёх: двадцати свежих на запрос хватает, а каждая
-# лишняя страница — лишний повод получить 429.
-MAX_PAGES = 2
-# Адрес раннера LinkedIn не режет — проверено 15.10.2026 прямо из Actions,
-# HTTP 200 с первой попытки. Упирались мы только в частоту: дюжина запросов
-# подряд с паузой 0,8 секунды давала 429 уже на втором слове. Поэтому ритм
+# Одна страница (10 свежих карточек на запрос) за прогон: четыре запуска
+# в сутки с ротацией покрывают поток без лишних поводов словить 429.
+MAX_PAGES = 1
+# Адрес раннера LinkedIn не режет — проверено прямо из Actions,
+# HTTP 200 с первой попытки. Упираемся только в частоту, поэтому ритм
 # медленный, он всё равно дешевле, чем молчащий источник.
-DELAY_SEC = 3.0
-QUERY_PAUSE_SEC = 5.0
+DELAY_SEC = 4.5
+QUERY_PAUSE_SEC = 7.0
 # 429 значит «подожди», а не «уходи»: один раз отступаем надолго и пробуем
 # снова, и только потом сдаёмся до следующего прогона.
 BACKOFF_SEC = 45.0
@@ -82,6 +81,7 @@ _COMPANY_RE = re.compile(r'base-search-card__subtitle">([\s\S]*?)</h4>')
 _LOCATION_RE = re.compile(r'job-search-card__location">([\s\S]*?)</span>')
 _DATE_RE = re.compile(r'datetime="([^"]+)"')
 _TAG_RE = re.compile(r"<[^>]+>")
+_REMOTE_RE = re.compile(r"\b(remote|удал[её]н\w*)\b", re.I)
 
 
 def _clean(match: re.Match | None) -> str:
@@ -99,8 +99,14 @@ def _fetch(query: str, start: int, since_days: int, timeout: int = 25,
         "f_TPR": f"r{since_days * 86400}",
         "start": str(start),
     })
-    req = urllib.request.Request(f"{API}?{params}",
-                                 headers={"User-Agent": USER_AGENT})
+    req = urllib.request.Request(
+        f"{API}?{params}",
+        headers={
+            "User-Agent": USER_AGENT,
+            "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9,ru;q=0.8",
+        },
+    )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read().decode("utf-8", "replace")
 
@@ -134,6 +140,12 @@ def parse_cards(html: str) -> list[Vacancy]:
             continue
 
         date_match = _DATE_RE.search(block)
+        location = _clean(_LOCATION_RE.search(block)) or None
+        work_format = (
+            "remote"
+            if _REMOTE_RE.search(f"{title} {location or ''}")
+            else "unknown"
+        )
         out.append(Vacancy(
             id=f"linkedin:{found.group(1)}",
             source="linkedin",
@@ -141,8 +153,8 @@ def parse_cards(html: str) -> list[Vacancy]:
             company=_clean(_COMPANY_RE.search(block)),
             grade=None,
             salary=None,
-            work_format="unknown",
-            city=_clean(_LOCATION_RE.search(block)) or None,
+            work_format=work_format,
+            city=location,
             country=None,
             url=url,
             posted_at=(date_match.group(1)[:10] if date_match else ""),

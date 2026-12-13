@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from html import unescape
 from dataclasses import asdict, dataclass, replace
@@ -127,9 +128,25 @@ CYRILLIC_RE = re.compile(r"[а-яё]", re.I)
 
 # Площадки, которые приходят только тем, кто выбрал их сам. Обычная площадка
 # при пустом списке источников считается подходящей, но портал Skillbox
-# рассматривает отклик лишь с резюме по их шаблону: человеку со стороны такая
-# вакансия — обещание, которое бот выполнить не может.
-OPT_IN_SOURCES = {"friendwork"}
+# рассматривает отклик лишь с резюме по их шаблону, а LinkedIn отдаёт
+# зарубежный местный найм на английском — без явного согласия это шум.
+OPT_IN_SOURCES = {"friendwork", "linkedin"}
+
+# Верхний предел для LinkedIn в одной рассылке даже у тех, кто включил его сам:
+# запас копится за 14 дней и иначе вытесняет свежие прямые вакансии из лимита дня.
+LINKEDIN_PER_DIGEST = 8
+
+# Новая функциональность бота раскатывается сначала только на аккаунт Андрея.
+BETA_CHAT_IDS = {"341911274"}
+
+
+def is_beta(chat_id: int | str | None) -> bool:
+    """Доступна ли пользователю новая функциональность бота (аккаунт Андрея)."""
+    if chat_id is None:
+        return False
+    admin = os.environ.get("ADMIN_CHAT_ID")
+    allowed = BETA_CHAT_IDS | ({str(admin)} if admin else set())
+    return str(chat_id) in allowed
 
 
 def _place_allowed(vacancy: Vacancy, rules: dict) -> bool:
@@ -346,6 +363,29 @@ def only_new(vacancies: list[Vacancy], seen: dict) -> list[Vacancy]:
     return [v for v in vacancies if v.id not in seen]
 
 
+def cap_source(
+    vacancies: list[Vacancy],
+    source: str = "linkedin",
+    limit: int = LINKEDIN_PER_DIGEST,
+) -> list[Vacancy]:
+    """Ограничить долю шумного источника в одной подборке.
+
+    Отложенные вакансии не попадают в seen — если они ещё актуальны,
+    спокойно дойдут в следующие дни, не забивая весь дайджест разом.
+    """
+    if limit <= 0:
+        return vacancies
+    ordered = sorted(
+        (v for v in vacancies if v.source == source),
+        key=lambda v: v.posted_at,
+        reverse=True,
+    )
+    if len(ordered) <= limit:
+        return vacancies
+    keep = {v.id for v in ordered[:limit]}
+    return [v for v in vacancies if v.source != source or v.id in keep]
+
+
 # --------------------------------------------------------------------------
 # дайджест
 # --------------------------------------------------------------------------
@@ -441,35 +481,32 @@ def _grouped(vacancies: list[Vacancy], roles: list[str]) -> str:
     return "\n\n".join(blocks)
 
 
-PER_PAGE = 10
+LEGACY_PER_PAGE = 10
+PER_PAGE = 8
+PAGE_BUTTONS = 8
 
 
 def build_pages(vacancies: list[Vacancy], roles: list[str] | None = None,
-                per_page: int = PER_PAGE) -> list[str]:
+                per_page: int | None = None, *, beta: bool = False) -> list[str]:
     """Дайджест страницами по per_page вакансий.
 
-    Длинная подборка раньше уходила простынёй на несколько сообщений подряд:
-    Telegram режет всё, что длиннее 4096 символов, и листать это невозможно.
-    Теперь страницы переключаются кнопками, а текст правится на месте.
-
-    Число в заголовке — общее по подборке, а не по странице: иначе человек
-    на второй странице думает, что вакансий всего десять.
+    Для beta-аккаунта Андрея: до 8 вакансий на странице, счётчик в кнопке.
+    Для остальных подписчиков сохраняется прежний формат (10 на странице).
     """
     if not vacancies:
         return [build_digest(vacancies, roles)]
 
+    size = per_page if per_page is not None else (PER_PAGE if beta else LEGACY_PER_PAGE)
     chunks = [
-        vacancies[start:start + per_page]
-        for start in range(0, len(vacancies), per_page)
+        vacancies[start:start + size]
+        for start in range(0, len(vacancies), size)
     ]
     total = len(vacancies)
     pages = [
         build_digest(chunk, roles, total=total)
-        for index, chunk in enumerate(chunks)
+        for chunk in chunks
     ]
-    if len(pages) > 1:
-        # Счётчик — строкой под списком, а не кнопкой: кнопка, которая
-        # ничего не делает, только сбивает с толку.
+    if not beta and len(pages) > 1:
         pages = [
             f"{text}\n\nСтр. {index + 1}/{len(pages)}"
             for index, text in enumerate(pages)
@@ -477,14 +514,37 @@ def build_pages(vacancies: list[Vacancy], roles: list[str] | None = None,
     return pages
 
 
-def digest_keyboard(index: int, pages: int) -> list[list[dict]]:
-    """Навигация по страницам подборки, когда их несколько."""
-    row = []
-    if pages > 1 and index > 0:
-        row.append({"text": "← Назад", "callback_data": f"dg:{index - 1}"})
-    if pages > 1 and index < pages - 1:
-        row.append({"text": "Далее →", "callback_data": f"dg:{index + 1}"})
-    return [row] if row else []
+def digest_keyboard(index: int, pages: int, *, beta: bool = False) -> list[list[dict]]:
+    """Навигация по страницам подборки (для beta — с кликабельными номерами страниц)."""
+    if pages <= 1:
+        return []
+
+    if not beta:
+        row = []
+        if index > 0:
+            row.append({"text": "← Назад", "callback_data": f"dg:{index - 1}"})
+        if index < pages - 1:
+            row.append({"text": "Далее →", "callback_data": f"dg:{index + 1}"})
+        return [row] if row else []
+
+    window = min(pages, PAGE_BUTTONS)
+    start = max(0, min(index - window // 2, pages - window))
+    numbers = [
+        {
+            "text": str(page + 1),
+            "callback_data": "dg:here" if page == index else f"dg:{page}",
+        }
+        for page in range(start, start + window)
+    ]
+
+    controls = []
+    if index > 0:
+        controls.append({"text": "❮", "callback_data": f"dg:{index - 1}"})
+    controls.append({"text": f"{index + 1} / {pages}", "callback_data": "dg:here"})
+    if index < pages - 1:
+        controls.append({"text": "❯", "callback_data": f"dg:{index + 1}"})
+
+    return [numbers, controls]
 
 
 def build_digest(vacancies: list[Vacancy], roles: list[str] | None = None,

@@ -236,17 +236,20 @@ def describe_sources(profile: dict) -> str:
     from finderjob import wizard
 
     keys = set(profile.get("sources") or [])
-    all_sources = {
-        source
-        for group in wizard.SOURCE_GROUPS.values()
-        for source in group["sources"]
-    }
-    if not keys or all_sources.issubset(keys):
+    defaults = set(wizard._default_sources())
+    if not keys or keys == defaults:
         return "все"
+    if defaults.issubset(keys):
+        extra = [
+            group["label"]
+            for group in wizard.SOURCE_GROUPS.values()
+            if keys.intersection(group["sources"]) and not defaults.intersection(group["sources"])
+        ]
+        return ", ".join(["все", *extra]) if extra else "все"
     selected = []
-    for key, label in wizard.SOURCE_GROUPS.items():
-        if keys.intersection(label["sources"]):
-            selected.append(label["label"])
+    for group in wizard.SOURCE_GROUPS.values():
+        if keys.intersection(group["sources"]):
+            selected.append(group["label"])
     return ", ".join(selected)
 
 
