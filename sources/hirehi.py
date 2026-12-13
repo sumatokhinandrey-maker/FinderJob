@@ -16,6 +16,7 @@ import urllib.error
 import urllib.request
 from html import unescape
 
+import core
 from core import Vacancy
 
 SITEMAP_BASE = "https://hirehi.ru/"
@@ -141,10 +142,13 @@ def parse_vacancy(url: str, html: str) -> Vacancy | None:
 
     vacancy_id = posting.get("identifier", {}).get("value") or url.rsplit("-", 1)[-1]
 
+    title = _text(posting.get("title"))
+    description = _text(posting.get("description"))
+
     return Vacancy(
         id=f"hirehi:{vacancy_id}",
         source="hirehi",
-        title=_text(posting.get("title")),
+        title=title,
         company=_text(posting.get("hiringOrganization", {}).get("name")),
         grade=grade,
         salary=_parse_salary(posting),
@@ -154,8 +158,11 @@ def parse_vacancy(url: str, html: str) -> Vacancy | None:
         url=posting.get("url") or url,
         posted_at=(posting.get("datePosted") or "")[:10],
         experience_months=experience.get("monthsOfExperience"),
-        description=_text(posting.get("description")),
+        description=description,
         skills=_text(posting.get("skills")),
+        employment=core.detect_employment(
+            title, description, posting.get("employmentType")
+        ),
     )
 
 

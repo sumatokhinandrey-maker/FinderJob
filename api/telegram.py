@@ -136,7 +136,9 @@ def _show_filters(user: dict, chat_id: int) -> None:
     user["mode"] = "edit"
     user["step"] = None
     body, keyboard = wizard.render_settings(
-        user["profile"], user.get("pending_first_search", False)
+        user["profile"],
+        user.get("pending_first_search", False),
+        beta=core.is_beta(chat_id),
     )
     tg.send(chat_id, body, keyboard)
     store.save_user(user)
@@ -175,7 +177,8 @@ def handle_message(message: dict) -> None:
 
     if text in (*wizard.MENU_BUTTON_TEXTS, "/filters", "/settings"):
         if not _configured(user):
-            _open_step(user, user.get("step") or "direction", "setup")
+            start_step = user.get("step") or wizard.first_step(beta=core.is_beta(chat["id"]))
+            _open_step(user, start_step, "setup")
             return
         stats.track("settings")
         if text.startswith("/"):
@@ -194,7 +197,8 @@ def handle_message(message: dict) -> None:
     if _configured(user):
         _restore_menu(user)
     else:
-        _open_step(user, user.get("step") or "direction", "setup")
+        start_step = user.get("step") or wizard.first_step(beta=core.is_beta(chat["id"]))
+        _open_step(user, start_step, "setup")
 
 
 def _turn_page(chat_id: int, message_id: int | None, where: str) -> None:
@@ -234,7 +238,8 @@ def handle_callback(callback: dict) -> None:
         if _configured(user):
             _show_filters(user, chat["id"])
         else:
-            _open_step(user, user.get("step") or "direction", "setup")
+            start_step = user.get("step") or wizard.first_step(beta=core.is_beta(chat["id"]))
+            _open_step(user, start_step, "setup")
         tg.answer_callback(callback["id"])
         return
 
@@ -264,15 +269,15 @@ def handle_callback(callback: dict) -> None:
         user["profile"] = profile = prof.blank()
         user["mode"] = "setup"
         user["setup_complete"] = False
-        user["step"] = "direction"
-        body, keyboard = wizard.render("direction", profile, "setup", beta=beta)
+        user["step"] = start_step = wizard.first_step(beta=beta)
+        body, keyboard = wizard.render(start_step, profile, "setup", beta=beta)
 
     elif data == "search:find":
         user.pop("draft_profile", None)
         user["mode"] = "edit"
         user["step"] = None
         if user.get("setup_complete") and not user.get("pending_first_search"):
-            body, keyboard = wizard.render_settings(user["profile"])
+            body, keyboard = wizard.render_settings(user["profile"], beta=beta)
         else:
             user["setup_complete"] = True
             user["pending_first_search"] = False
@@ -285,7 +290,7 @@ def handle_callback(callback: dict) -> None:
         user["mode"] = "edit"
         user["step"] = None
         body, keyboard = wizard.render_settings(
-            profile, user.get("pending_first_search", False)
+            profile, user.get("pending_first_search", False), beta=beta
         )
 
     elif data == "search:review":
@@ -294,10 +299,10 @@ def handle_callback(callback: dict) -> None:
         user["step"] = None
         if user.get("pending_first_search"):
             user["mode"] = "review"
-            body, keyboard = wizard.render_review(profile)
+            body, keyboard = wizard.render_review(profile, beta=beta)
         else:
             user["mode"] = "edit"
-            body, keyboard = wizard.render_settings(profile)
+            body, keyboard = wizard.render_settings(profile, beta=beta)
 
     elif data == "ed:menu":
         user.pop("draft_profile", None)
@@ -305,7 +310,7 @@ def handle_callback(callback: dict) -> None:
         user["mode"] = "edit"
         user["step"] = None
         body, keyboard = wizard.render_settings(
-            profile, user.get("pending_first_search", False)
+            profile, user.get("pending_first_search", False), beta=beta
         )
 
     elif data == "ed:more":
@@ -326,7 +331,7 @@ def handle_callback(callback: dict) -> None:
         user["mode"] = "edit"
         user["step"] = None
         body, keyboard = wizard.render_settings(
-            profile, user.get("pending_first_search", False)
+            profile, user.get("pending_first_search", False), beta=beta
         )
 
     elif data == "reset:confirm":
@@ -335,8 +340,8 @@ def handle_callback(callback: dict) -> None:
         user["setup_complete"] = False
         user["pending_first_search"] = False
         user["mode"] = "setup"
-        user["step"] = "direction"
-        body, keyboard = wizard.render("direction", profile, "setup", beta=beta)
+        user["step"] = start_step = wizard.first_step(beta=beta)
+        body, keyboard = wizard.render(start_step, profile, "setup", beta=beta)
 
     elif data.startswith("ed:"):
         user["draft_profile"] = profile = deepcopy(user["profile"])
@@ -362,10 +367,10 @@ def handle_callback(callback: dict) -> None:
             profile = user["profile"]
             user["step"] = None
             body, keyboard = wizard.render_settings(
-                profile, user.get("pending_first_search", False)
+                profile, user.get("pending_first_search", False), beta=beta
             )
         else:
-            earlier = wizard.prev_step(data[3:], profile) or "direction"
+            earlier = wizard.prev_step(data[3:], profile, beta=beta) or wizard.first_step(beta=beta)
             user["step"] = earlier
             body, keyboard = wizard.render(earlier, profile, "setup", beta=beta)
 
@@ -382,20 +387,20 @@ def handle_callback(callback: dict) -> None:
                 user.pop("draft_profile", None)
                 user["mode"] = "review"
                 user["step"] = None
-                body, keyboard = wizard.render_review(profile)
+                body, keyboard = wizard.render_review(profile, beta=beta)
             else:
                 user["profile"] = profile
                 user.pop("draft_profile", None)
                 user["step"] = None
                 edited = True
-                body, keyboard = wizard.render_settings(profile)
+                body, keyboard = wizard.render_settings(profile, beta=beta)
         else:
-            following = wizard.next_step(step, profile)
+            following = wizard.next_step(step, profile, beta=beta)
             user["step"] = following
             if following:
                 body, keyboard = wizard.render(following, profile, "setup", beta=beta)
             else:
-                body, keyboard = wizard.render_review(profile)
+                body, keyboard = wizard.render_review(profile, beta=beta)
                 setup_review = not user.get("pending_first_search")
                 user["pending_first_search"] = True
                 user["mode"] = "review"
@@ -404,7 +409,7 @@ def handle_callback(callback: dict) -> None:
         if user.get("mode") == "edit" and user.get("draft_profile"):
             profile = user["draft_profile"]
         notice = wizard.apply(data, {"profile": profile})
-        step = user.get("step") or "direction"
+        step = user.get("step") or wizard.first_step(beta=beta)
         body, keyboard = wizard.render(step, profile, user.get("mode", "setup"), beta=beta)
 
     if message_id:

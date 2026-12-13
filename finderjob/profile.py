@@ -28,6 +28,12 @@ FORMATS = [
     ("office", "Офис"),
 ]
 
+EMPLOYMENTS = [
+    ("fulltime", "В штат (фулл-тайм)"),
+    ("freelance", "Фриланс и проекты"),
+    ("both", "Оба формата"),
+]
+
 # Регион вместо ввода городов руками: четыре корзины закрывают тот же вопрос
 # без клавиатуры. Пустой выбор значит «любой».
 REGIONS = [
@@ -52,11 +58,25 @@ def roles_of(profile: dict) -> list[str]:
     return profile.get("roles") or DEFAULT_ROLES
 
 
+def employment_of(profile: dict) -> str:
+    value = profile.get("employment") or "fulltime"
+    return value if value in ("fulltime", "freelance", "both") else "fulltime"
+
+
+def is_freelance_only(profile: dict) -> bool:
+    return employment_of(profile) == "freelance"
+
+
+def wants_freelance(profile: dict) -> bool:
+    return employment_of(profile) in ("freelance", "both")
+
+
 def blank() -> dict:
     """Пустой профиль: пусто везде значит «пропущено», а не «ничего
     не подходит». Так человек, бросивший мастер на середине, всё равно
     получит дайджест."""
     return {
+        "employment": "fulltime",
         "directions": [],
         "roles": [],
         "grades": [],
@@ -84,6 +104,8 @@ def new_user(chat_id: int, username: str | None, today: str) -> dict:
 def step_filled(profile: dict, step: str) -> bool:
     """Выбрано ли хоть что-то на шаге. Пока не выбрано, «Далее» ничем
     не отличается от «Пропустить», поэтому его не показываем."""
+    if step == "employment":
+        return True
     if step == "grade":
         return bool(profile.get("grades"))
     if step == "salary":
@@ -146,18 +168,34 @@ def directions_of(profile: dict) -> list[str]:
 
 
 def to_filters(profile: dict) -> dict:
-    """Профиль в том виде, в каком его ждёт core.check.
+    """Профиль в том виде, в каком его ждёт core.check."""
+    emp = employment_of(profile)
+    allowed_emp = ["fulltime", "freelance"] if emp == "both" else [emp]
 
-    Общего фильтра роли здесь больше нет: что считать вакансией профессии —
-    свойство самой профессии (roles.json), а не одна настройка на всех.
-    Глобальные стоп-слова тоже ушли туда: пока они были общими, «графический
-    дизайн» резался у всех и роль «графический дизайнер» была невыразима.
-    """
+    if emp == "freelance":
+        # В чистой ветке фриланса корпоративный грейд, офис и гео-корзины не действуют,
+        # но сами поля профиля сохраняем на случай возврата в «В штат».
+        return {
+            "employment": allowed_emp,
+            "grades": [],
+            "roles": roles_of(profile),
+            "sources": profile.get("sources") or [],
+            "salary_min": profile.get("salary_min"),
+            "salary_max": profile.get("salary_max"),
+            "work_formats": {
+                "remote": True,
+                "hybrid": True,
+                "office": True,
+                "regions": [],
+            },
+        }
+
     formats = profile.get("formats") or []
     # Пустой список форматов значит «пропущено», поэтому разрешаем все три.
     chosen = {name: (not formats or name in formats) for name, _ in FORMATS}
 
     return {
+        "employment": allowed_emp,
         "grades": profile.get("grades") or [],
         "roles": roles_of(profile),
         "sources": profile.get("sources") or [],
@@ -253,13 +291,33 @@ def describe_sources(profile: dict) -> str:
     return ", ".join(selected)
 
 
-def summary(profile: dict) -> str:
+def describe_employment(profile: dict) -> str:
+    labels = {
+        "fulltime": "в штат",
+        "freelance": "фриланс и проекты",
+        "both": "в штат и фриланс",
+    }
+    return labels.get(employment_of(profile), "в штат")
+
+
+def summary(profile: dict, *, beta: bool = False) -> str:
     from html import escape
 
     roles = escape(describe_roles(profile))
-    grades = escape(describe_grades(profile).lower())
     raw_salary = describe_salary(profile).lower()
     salary = escape(raw_salary + (" ₽" if "от " in raw_salary or "до " in raw_salary else ""))
+    sources = escape(describe_sources(profile))
+
+    if beta and is_freelance_only(profile):
+        return (
+            "<b>Фильтры</b>\n\n"
+            f"• {roles}\n"
+            f"🧩 Занятость: {escape(describe_employment(profile))}\n"
+            f"💰 Оплата: {salary}\n"
+            f"🔎 Источники: {sources}"
+        )
+
+    grades = escape(describe_grades(profile).lower())
     formats = profile.get("formats") or [value for value, _ in FORMATS]
     format_labels = {"remote": "удалёнка", "hybrid": "гибрид", "office": "офис"}
     work = ", ".join(format_labels[value] for value in formats if value in format_labels)
@@ -270,14 +328,16 @@ def summary(profile: dict) -> str:
         if value in region_labels
     ) or "любой"
 
+    emp_line = f"🧩 Занятость: {escape(describe_employment(profile))}\n" if beta else ""
     body = (
         "<b>Фильтры</b>\n\n"
         f"• {roles}\n"
+        f"{emp_line}"
         f"⚡️ Грейд: {grades}\n"
         f"💰 Вилка: {salary}\n"
         f"🏠 Формат: {escape(work)}\n"
         f"📍 Регион: {escape(region)}\n"
-        f"🔎 Источники: {escape(describe_sources(profile))}"
+        f"🔎 Источники: {sources}"
     )
     return body
 

@@ -20,6 +20,7 @@ import urllib.error
 import urllib.request
 from html import unescape
 
+import core
 from core import Vacancy
 
 BASE = "https://career.habr.com"
@@ -154,10 +155,12 @@ def parse_vacancy(url: str, html: str) -> Vacancy | None:
 
     vacancy_id = (posting.get("identifier") or {}).get("value") or url.rsplit("/", 1)[-1]
 
+    title = _text(posting.get("title"))
+
     return Vacancy(
         id=f"habr:{vacancy_id}",
         source="habr",
-        title=_text(posting.get("title")),
+        title=title,
         company=_text((posting.get("hiringOrganization") or {}).get("name")),
         grade=grade,
         salary=_salary(posting),
@@ -169,6 +172,9 @@ def parse_vacancy(url: str, html: str) -> Vacancy | None:
         experience_months=None,
         description=description,
         skills=_text(skills_match.group(1)) if skills_match else "",
+        employment=core.detect_employment(
+            title, description, posting.get("employmentType")
+        ),
     )
 
 

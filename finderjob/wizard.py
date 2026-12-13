@@ -17,6 +17,8 @@ from finderjob import profile as prof
 from finderjob import taxonomy
 
 STEPS = ["direction", "role", "grade", "salary", "format", "region"]
+BETA_FULL_STEPS = ["employment", *STEPS]
+FREELANCE_STEPS = ["employment", "direction", "role", "salary"]
 BETA_DIRECTIONS = {"sales", "hr", "finance"}
 
 # Слово согласуется с существительным шага: «Зарплата — любая», но
@@ -65,6 +67,7 @@ MENU_VERSION = 3
 SALARY_STEPS = [100_000, 150_000, 200_000, 250_000]
 
 QUESTIONS = {
+    "employment": "<b>Шаг 1 из 7. Занятость</b>\n\nКакую работу присылать?",
     "direction": "<b>Шаг 1 из 6. Направление</b>\n\nЧем занимаешься? Можно выбрать несколько.",
     "role": "<b>Шаг 2 из 6. Роли</b>\n\nКакие вакансии присылать? Можно выбрать несколько.",
     "grade": "<b>Шаг 3 из 6. Грейд</b>\n\nОтметь подходящие уровни. Можно выбрать несколько.",
@@ -136,15 +139,27 @@ def _set_sources(profile: dict, selected: list[str]) -> bool:
 # --------------------------------------------------------------------------
 
 
-def next_step(step: str, profile: dict) -> str | None:
-    following = STEPS[STEPS.index(step) + 1 :] if step in STEPS else []
+def first_step(*, beta: bool = False) -> str:
+    return "employment" if beta else "direction"
+
+
+def steps_for(profile: dict, *, beta: bool = False) -> list[str]:
+    if not beta:
+        return STEPS
+    return FREELANCE_STEPS if prof.is_freelance_only(profile) else BETA_FULL_STEPS
+
+
+def next_step(step: str, profile: dict, *, beta: bool = False) -> str | None:
+    steps = steps_for(profile, beta=beta)
+    following = steps[steps.index(step) + 1 :] if step in steps else []
     return following[0] if following else None
 
 
-def prev_step(step: str, profile: dict) -> str | None:
-    if step not in STEPS:
+def prev_step(step: str, profile: dict, *, beta: bool = False) -> str | None:
+    steps = steps_for(profile, beta=beta)
+    if step not in steps:
         return None
-    earlier = STEPS[: STEPS.index(step)]
+    earlier = steps[: steps.index(step)]
     return earlier[-1] if earlier else None
 
 
@@ -153,7 +168,7 @@ def prev_step(step: str, profile: dict) -> str | None:
 # --------------------------------------------------------------------------
 
 
-def _tail(step: str, profile: dict, mode: str) -> list[list[dict]]:
+def _tail(step: str, profile: dict, mode: str, *, beta: bool = False) -> list[list[dict]]:
     """Хвост любого шага: пропустить, назад и далее.
 
     «Далее» появляется только когда на шаге что-то выбрано: на пустом шаге
@@ -164,7 +179,7 @@ def _tail(step: str, profile: dict, mode: str) -> list[list[dict]]:
     мастер заново.
     """
     nav = []
-    if mode == "edit" or prev_step(step, profile):
+    if mode == "edit" or prev_step(step, profile, beta=beta):
         nav.append(_button("Назад", f"bk:{step}"))
     if prof.step_filled(profile, step):
         nav.append(_button("Сохранить" if mode == "edit" else "Продолжить", f"nx:{step}"))
@@ -179,6 +194,14 @@ def _tail(step: str, profile: dict, mode: str) -> list[list[dict]]:
 
 
 def keyboard(step: str, profile: dict, mode: str, *, beta: bool = False) -> list[list[dict]]:
+    if step == "employment":
+        current = prof.employment_of(profile)
+        buttons = [
+            [_button(f"{CHECK if current == value else ''}{label}", f"te:{value}")]
+            for value, label in prof.EMPLOYMENTS
+        ]
+        return buttons + _tail(step, profile, mode, beta=beta)
+
     if step == "direction":
         chosen = prof.directions_of(profile)
         buttons = [
@@ -186,7 +209,7 @@ def keyboard(step: str, profile: dict, mode: str, *, beta: bool = False) -> list
             for key, body in taxonomy.roles().items()
             if beta or key not in BETA_DIRECTIONS or key in chosen
         ]
-        return _rows(buttons) + _tail(step, profile, mode)
+        return _rows(buttons) + _tail(step, profile, mode, beta=beta)
 
     if step == "role":
         # Показываем роли только выбранных направлений: тридцать кнопок
@@ -199,7 +222,7 @@ def keyboard(step: str, profile: dict, mode: str, *, beta: bool = False) -> list
                 buttons.append(
                     _button(f"{CHECK if full in chosen else ''}{body['label']}", f"tr:{full}")
                 )
-        return _rows(buttons) + [[_button("Выбрать всё", "all:role")]] + _tail(step, profile, mode)
+        return _rows(buttons) + [[_button("Выбрать всё", "all:role")]] + _tail(step, profile, mode, beta=beta)
 
     if step == "region":
         # Пустой список означает «подходит любой», и показывать его пустым
@@ -211,7 +234,7 @@ def keyboard(step: str, profile: dict, mode: str, *, beta: bool = False) -> list
             _button(f"{CHECK if value in chosen else ''}{label}", f"trg:{value}")
             for value, label in prof.REGIONS
         ]
-        return _rows(buttons) + _tail(step, profile, mode)
+        return _rows(buttons) + _tail(step, profile, mode, beta=beta)
 
     if step == "sources":
         # Рядом с каждой площадкой — что она даст именно по твоим профессиям.
@@ -229,7 +252,7 @@ def keyboard(step: str, profile: dict, mode: str, *, beta: bool = False) -> list
             covers = any(fits.get(key) for key in available)
             note = "" if covers else " (нет вакансий по этим ролям)"
             buttons.append(_button(f"{mark}{body['label']}{note}", f"tsrcgrp:{group}"))
-        return _rows(buttons) + _tail(step, profile, mode)
+        return _rows(buttons) + _tail(step, profile, mode, beta=beta)
 
     if step == "grade":
         chosen = profile.get("grades") or []
@@ -237,7 +260,7 @@ def keyboard(step: str, profile: dict, mode: str, *, beta: bool = False) -> list
             _button(f"{CHECK if value in chosen else ''}{label}", f"tg:{value}")
             for value, label in prof.GRADES
         ]
-        return _rows(buttons) + _tail(step, profile, mode)
+        return _rows(buttons) + _tail(step, profile, mode, beta=beta)
 
     if step == "salary":
         current = profile.get("salary_min")
@@ -248,7 +271,7 @@ def keyboard(step: str, profile: dict, mode: str, *, beta: bool = False) -> list
             )
             for value in SALARY_STEPS
         ]
-        return _rows(buttons) + _tail(step, profile, mode)
+        return _rows(buttons) + _tail(step, profile, mode, beta=beta)
 
     if step == "format":
         chosen = profile.get("formats") or []
@@ -256,14 +279,34 @@ def keyboard(step: str, profile: dict, mode: str, *, beta: bool = False) -> list
             _button(f"{CHECK if value in chosen else ''}{label}", f"tf:{value}")
             for value, label in prof.FORMATS
         ]
-        return _rows(buttons, 3) + _tail(step, profile, mode)
+        return _rows(buttons, 3) + _tail(step, profile, mode, beta=beta)
 
     return []
 
 
-def settings_keyboard(pending_first_search: bool = False) -> list[list[dict]]:
+def settings_keyboard(
+    pending_first_search: bool = False,
+    profile: dict | None = None,
+    *,
+    beta: bool = False,
+) -> list[list[dict]]:
     """Меню карточки фильтров: каждая кнопка ведёт к точечной правке."""
-    return [
+    close_row = (
+        [_button("Вернуться к проверке", "search:review")]
+        if pending_first_search
+        else [_button("Закрыть", "filters:close")]
+    )
+    if beta and profile is not None and prof.is_freelance_only(profile):
+        return [
+            [_filter_button("Занятость", "ed:employment", "employment"),
+             _filter_button("Профессия", "ed:direction", "profession")],
+            [_filter_button("Оплата", "ed:salary", "salary"),
+             _filter_button("Источники", "ed:more", "sources")],
+            [_button("Сбросить", "reset:ask")],
+            close_row,
+        ]
+    head = [[_filter_button("Занятость", "ed:employment", "employment")]] if beta else []
+    return head + [
         [_filter_button("Профессия", "ed:direction", "profession"),
          _filter_button("Грейд", "ed:grade", "grade")],
         [_filter_button("Вилка", "ed:salary", "salary"),
@@ -271,8 +314,7 @@ def settings_keyboard(pending_first_search: bool = False) -> list[list[dict]]:
         [_filter_button("Регион", "ed:region", "region"),
          _filter_button("Источники", "ed:more", "sources")],
         [_button("Сбросить", "reset:ask")],
-        [_button("Вернуться к проверке", "search:review")]
-        if pending_first_search else [_button("Закрыть", "filters:close")],
+        close_row,
     ]
 
 
@@ -306,23 +348,34 @@ def input_keyboard(step: str) -> list[list[dict]]:
 
 
 def render(step: str, profile: dict, mode: str, *, beta: bool = False) -> tuple[str, list[list[dict]]]:
-    body = QUESTIONS[step]
-    if mode != "setup":
+    if beta and prof.is_freelance_only(profile) and step == "salary":
+        body = (
+            "<b>Шаг 4 из 4. Оплата</b>\n\n"
+            "Выбери минимальный бюджет или ставку. Заказы без указанной суммы останутся."
+        )
+    else:
+        body = QUESTIONS[step]
+    if mode == "setup":
+        steps = steps_for(profile, beta=beta)
+        if step in steps:
+            idx = steps.index(step) + 1
+            body = re.sub(r"Шаг \d+ из \d+", f"Шаг {idx} из {len(steps)}", body, count=1)
+    else:
         body = re.sub(r"Шаг \d+ из \d+[.·] ", "", body, count=1)
     return body, keyboard(step, profile, mode, beta=beta)
 
 
 def render_settings(
-    profile: dict, pending_first_search: bool = False
+    profile: dict, pending_first_search: bool = False, *, beta: bool = False
 ) -> tuple[str, list[list[dict]]]:
     return (
-        prof.summary(profile) + "\n\nЧто изменить?",
-        settings_keyboard(pending_first_search),
+        prof.summary(profile, beta=beta) + "\n\nЧто изменить?",
+        settings_keyboard(pending_first_search, profile, beta=beta),
     )
 
 
-def render_review(profile: dict) -> tuple[str, list[list[dict]]]:
-    return prof.summary(profile) + "\n\n" + REVIEW_PROMPT, done_keyboard()
+def render_review(profile: dict, *, beta: bool = False) -> tuple[str, list[list[dict]]]:
+    return prof.summary(profile, beta=beta) + "\n\n" + REVIEW_PROMPT, done_keyboard()
 
 
 def render_more(profile: dict, *, beta: bool = False) -> tuple[str, list[list[dict]]]:
@@ -382,6 +435,10 @@ def apply(data: str, user: dict) -> str | None:
 
     if data == "all:role":
         skip("role", profile)
+    elif data.startswith("te:"):
+        value = data[3:]
+        if value in ("fulltime", "freelance", "both"):
+            profile["employment"] = value
     elif data.startswith("td:"):
         # Направления храним отдельно, чтобы выбор роли был самостоятельным шагом.
         direction = data[3:]

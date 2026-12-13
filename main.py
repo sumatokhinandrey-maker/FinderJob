@@ -132,6 +132,13 @@ def main() -> int:
     # а больше половины собранного выбрасывалось фильтром роли.
     wanted = sorted({role for user in users for role in prof.roles_of(user["profile"])})
     routes = taxonomy.plan(wanted)
+    freelance_roles = sorted({
+        role
+        for user in users
+        if core.is_beta(user.get("chat_id")) and prof.wants_freelance(user["profile"])
+        for role in prof.roles_of(user["profile"])
+    })
+    freelance_routes = taxonomy.plan(freelance_roles) if freelance_roles else {}
     print(f"Ищем профессии: {', '.join(taxonomy.label(r) for r in wanted)}")
 
     print(f"Собираю вакансии с {since}…")
@@ -152,7 +159,12 @@ def main() -> int:
         if not plan:
             # Источник по этим профессиям ничего не отдаёт — ходить незачем.
             continue
-        extra = {"areas": config["hh_areas"]} if key == "hh" and config.get("hh_areas") else {}
+        extra = {}
+        if key == "hh":
+            if config.get("hh_areas"):
+                extra["areas"] = config["hh_areas"]
+            if freelance_routes.get("hh"):
+                extra["freelance_routes"] = freelance_routes["hh"]
         try:
             found = source.collect(start, limit=args.limit or caps.get(key),
                                    routes=plan, **extra)

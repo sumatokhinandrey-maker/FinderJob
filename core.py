@@ -36,6 +36,10 @@ class Vacancy:
     # написать напрямую. Поле со значением по умолчанию, иначе записи,
     # сохранённые в запас прежней версией, не прочитаются обратно.
     company_url: str | None = None
+    # Тип занятости: штатная вакансия («fulltime») или проектный заказ («freelance»).
+    # По умолчанию «fulltime», чтобы старый запас читался без миграций и обычным
+    # подписчикам никогда не попадали разовые заказы.
+    employment: str = "fulltime"
 
     def haystack(self) -> str:
         """Всё текстовое одной строкой — по нему ищем стоп- и ключевые слова."""
@@ -101,6 +105,7 @@ def fill_grades(vacancies: list[Vacancy]) -> list[Vacancy]:
 # Причины отсева. В сообщение не идут — человеку они не нужны;
 # остаются в логах рассылки, чтобы было видно, как работают фильтры.
 REASONS = {
+    "employment": "тип занятости",
     "grade": "грейд",
     "grade_unknown": "грейд не указан",
     "role": "не та роль",
@@ -109,6 +114,36 @@ REASONS = {
     "format": "формат работы",
     "salary": "деньги",
 }
+
+_FREELANCE_TITLE_RE = re.compile(
+    r"(#фриланс|#подработка|\bфриланс\w*|\bfreelance\w*|"
+    r"проектн(?:ая|ой)\s+(?:работ\w*|занятост\w*)|"
+    r"\bподработк\w*|\bcontract(?:or)?\b)",
+    re.I,
+)
+_FREELANCE_BODY_RE = re.compile(
+    r"(#фриланс|#подработка|"
+    r"проектн(?:ая|ую|ой)\s+(?:работ\w*|занятост\w*)|"
+    r"разов(?:ый|ая|ую|ое)\s+(?:заказ|проект)|"
+    r"формат(?:\s+работы)?\s*:\s*[^\n.]{0,25}(?:проект|фриланс))",
+    re.I,
+)
+_FREELANCE_TYPES = {"project", "contractor", "temporary", "freelance", "per_project"}
+
+
+def detect_employment(title: str, text: str = "", raw_type: object = None) -> str:
+    """Штат («fulltime») или фриланс/проект («freelance») по полям источника и тексту."""
+    if raw_type:
+        tokens = (
+            [str(x).lower() for x in raw_type]
+            if isinstance(raw_type, (list, tuple, set))
+            else [str(raw_type).lower()]
+        )
+        if any(tok in _FREELANCE_TYPES or "проект" in tok or "фриланс" in tok for tok in tokens):
+            return "freelance"
+    if _FREELANCE_TITLE_RE.search(title or "") or _FREELANCE_BODY_RE.search((text or "")[:600]):
+        return "freelance"
+    return "fulltime"
 
 
 # Грейды «входа в профессию»: для них действует обратное правило про
@@ -167,12 +202,17 @@ def _place_allowed(vacancy: Vacancy, rules: dict) -> bool:
 
 def check(vacancy: Vacancy, profile: dict) -> str | None:
     """None — вакансия подходит. Иначе код причины отсева."""
-    text = vacancy.haystack()
+    allowed_emp = profile.get("employment") or ["fulltime"]
+    if (vacancy.employment or "fulltime") not in allowed_emp:
+        return "employment"
+
+    is_freelance = vacancy.employment == "freelance"
 
     # У geekjob вакансия может быть сразу на несколько грейдов
     # («Миддл • Сеньор»), поэтому храним их через запятую и сверяем пересечение.
+    # У разовых заказов и проектов корпоративных грейдов не бывает — их не режем.
     grades = profile.get("grades") or []
-    if grades:
+    if grades and not is_freelance:
         if vacancy.grade:
             if not set(vacancy.grade.split(",")) & set(grades):
                 return "grade"
@@ -204,18 +244,19 @@ def check(vacancy: Vacancy, profile: dict) -> str | None:
             return "source"
 
     formats = profile.get("work_formats", {})
-    if vacancy.work_format == "remote":
-        if not formats.get("remote", True) or not _place_allowed(vacancy, formats):
+    if not is_freelance:
+        if vacancy.work_format == "remote":
+            if not formats.get("remote", True) or not _place_allowed(vacancy, formats):
+                return "format"
+        if vacancy.work_format in ("hybrid", "office"):
+            if not formats.get(vacancy.work_format, True):
+                return "format"
+            if not _place_allowed(vacancy, formats):
+                return "format"
+        if vacancy.work_format == "unknown" and formats.get("remote", True) and not (
+            formats.get("hybrid", True) or formats.get("office", True)
+        ):
             return "format"
-    if vacancy.work_format in ("hybrid", "office"):
-        if not formats.get(vacancy.work_format, True):
-            return "format"
-        if not _place_allowed(vacancy, formats):
-            return "format"
-    if vacancy.work_format == "unknown" and formats.get("remote", True) and not (
-        formats.get("hybrid", True) or formats.get("office", True)
-    ):
-        return "format"
 
     # Вилку указывает примерно каждая десятая вакансия. У остальных
     # salary is None, и они проходят — иначе отсечётся почти всё.
@@ -239,7 +280,7 @@ def check(vacancy: Vacancy, profile: dict) -> str | None:
     # только те вакансии, которые прошли всё остальное. Стой она первой,
     # человеку показали бы число вчетверо больше — вместе с теми, что
     # всё равно отсеялись бы по роли.
-    if grades and not vacancy.grade and set(grades) <= ENTRY_GRADES:
+    if not is_freelance and grades and not vacancy.grade and set(grades) <= ENTRY_GRADES:
         return "grade_unknown"
 
     return None
@@ -438,9 +479,14 @@ def _escape(text: str) -> str:
 def _line(vacancy: Vacancy) -> str:
     facts = [vacancy.company]
 
-    place = FORMAT_LABEL.get(vacancy.work_format, vacancy.work_format)
-    if vacancy.work_format in ("hybrid", "office") and vacancy.city:
-        place = f"{place} {vacancy.city}"
+    if vacancy.employment == "freelance":
+        place = "фриланс / проект"
+        if vacancy.work_format in ("hybrid", "office") and vacancy.city:
+            place = f"{place} ({vacancy.city})"
+    else:
+        place = FORMAT_LABEL.get(vacancy.work_format, vacancy.work_format)
+        if vacancy.work_format in ("hybrid", "office") and vacancy.city:
+            place = f"{place} {vacancy.city}"
     facts.append(place)
 
     if vacancy.salary:
@@ -603,7 +649,13 @@ def to_rows(vacancies: list[Vacancy]) -> list[dict]:
 
 def from_rows(rows: list[dict]) -> list[Vacancy]:
     fields = {f for f in Vacancy.__dataclass_fields__}
-    return [Vacancy(**{k: v for k, v in row.items() if k in fields}) for row in rows]
+    out = []
+    for row in rows:
+        item = Vacancy(**{k: v for k, v in row.items() if k in fields})
+        if "employment" not in row:
+            item = replace(item, employment=detect_employment(item.title, item.description))
+        out.append(item)
+    return out
 
 
 def to_json(vacancies: list[Vacancy]) -> str:

@@ -26,6 +26,7 @@ import time
 import urllib.error
 import urllib.request
 
+import core
 from core import Vacancy
 
 BASE = "https://t.me/s/"
@@ -38,6 +39,7 @@ DELAY_SEC = 0.5
 # Каналы с открытым веб-предпросмотром. Проверено 09.09.2026:
 # @designoffers даёт 20 постов, @designhunters — 17.
 DEFAULT_ROUTES = ["designoffers", "designhunters"]
+FREELANCE_CHANNELS = {"freelancechoice"}
 
 _POST_RE = re.compile(
     r'data-post="([^"]+)".*?'
@@ -52,6 +54,7 @@ _BR_RE = re.compile(r"<br\s*/?>", re.I)
 # по словам, которыми её объявляют: без этого в дайджест поедет всё подряд.
 _JOB_RE = re.compile(
     r"\b(ищем|ищу|вакансия|вакансии|требуется|в команду|ищется|в поисках|в писках|"
+    r"заказ|проект|фриланс\w*|подработк\w*|должность|"
     r"hiring|we are looking|открыта позиция)\b",
     re.I,
 )
@@ -224,6 +227,11 @@ def collect(since: str, limit: int | None = None,
                 company = _company_of(title, channel)
                 city = None
             seen_posts.add(post_id)
+            employment = (
+                "freelance"
+                if channel in FREELANCE_CHANNELS
+                else core.detect_employment(title, full)
+            )
             out.append(Vacancy(
                 id=f"telegram:{post_id}",
                 source="telegram",
@@ -239,6 +247,7 @@ def collect(since: str, limit: int | None = None,
                 experience_months=None,
                 description=full[:2000],
                 skills="",
+                employment=employment,
             ))
         time.sleep(DELAY_SEC)
     return out[:limit] if limit else out

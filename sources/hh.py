@@ -26,6 +26,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime
 
+import core
 from core import Vacancy
 
 RSS = "https://hh.ru/search/vacancy/rss"
@@ -121,7 +122,7 @@ def _grade(title: str) -> str | None:
     return ",".join(found) or None
 
 
-def parse_item(item: str, work_format: str) -> Vacancy | None:
+def parse_item(item: str, work_format: str, employment: str = "fulltime") -> Vacancy | None:
     link = _tag(item, "link")
     if not link:
         return None
@@ -153,12 +154,18 @@ def parse_item(item: str, work_format: str) -> Vacancy | None:
         experience_months=None,
         description=description,
         skills="",
+        employment=(
+            "freelance"
+            if employment == "freelance"
+            else core.detect_employment(title, description)
+        ),
     )
 
 
 def collect(since: str, limit: int | None = None,
             routes: list[str] | None = None,
-            areas: list[int] | None = None) -> list[Vacancy]:
+            areas: list[int] | None = None,
+            freelance_routes: list[str] | None = None) -> list[Vacancy]:
     """Лента отдаёт 20 свежих на запрос и не листается, поэтому since здесь
     не работает — новизну определяет память о показанном.
 
@@ -170,15 +177,17 @@ def collect(since: str, limit: int | None = None,
     queries = routes or DEFAULT_ROUTES
     places = areas or [AREA_RUSSIA]
     requests = [
-        (q, code, fmt, area)
+        (q, {"work_format": code}, fmt, area, "fulltime")
         for area in places
         for q in queries
         for code, fmt in FORMATS.items()
     ]
+    for q in list(dict.fromkeys(freelance_routes or [])):
+        requests.append((q, {"employment": "project"}, "remote", AREA_RUSSIA, "freelance"))
 
-    for index, (query, code, work_format, area) in enumerate(requests):
+    for index, (query, extra_param, work_format, area, employment) in enumerate(requests):
         params = urllib.parse.urlencode(
-            {"text": query, "area": area, "work_format": code}
+            {"text": query, "area": area, **extra_param}
         )
         try:
             body = _fetch(f"{RSS}?{params}")
@@ -188,7 +197,7 @@ def collect(since: str, limit: int | None = None,
             continue
 
         for item in _ITEM_RE.findall(body):
-            vacancy = parse_item(item, work_format)
+            vacancy = parse_item(item, work_format, employment=employment)
             if vacancy and vacancy.id not in seen:
                 seen.add(vacancy.id)
                 vacancies.append(vacancy)

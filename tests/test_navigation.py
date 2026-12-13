@@ -126,8 +126,10 @@ class NavigationTests(unittest.TestCase):
         self.assertEqual([b["text"] for b in mid[1]], ["❮", "11 / 19", "❯"])
 
         # В мастере новые направления тоже видит только beta-аккаунт
-        self.assertEqual(len([b for r in wizard.keyboard("direction", profile.blank(), "setup", beta=False) for b in r]), 4)
-        self.assertEqual(len([b for r in wizard.keyboard("direction", profile.blank(), "setup", beta=True) for b in r]), 7)
+        reg_dirs = [b for r in wizard.keyboard("direction", profile.blank(), "setup", beta=False) for b in r if b["callback_data"].startswith("td:")]
+        beta_dirs = [b for r in wizard.keyboard("direction", profile.blank(), "setup", beta=True) for b in r if b["callback_data"].startswith("td:")]
+        self.assertEqual(len(reg_dirs), 4)
+        self.assertEqual(len(beta_dirs), 7)
         self.assertFalse(any(button["callback_data"] == "filters:open"
                              for row in keyboard for button in row))
 
@@ -382,6 +384,84 @@ class NavigationTests(unittest.TestCase):
         registry = json.loads((root / "ats_registry.json").read_text("utf-8"))["companies"]
         keys = [(c["platform"], c["slug"]) for c in registry]
         self.assertEqual(len(keys), len(set(keys)))
+
+    def test_beta_freelance_branch_short_flow_and_isolation(self):
+        fulltime_job = core.Vacancy(
+            id="hh:10", source="hh", title="Product Designer",
+            company="Яндекс", grade="senior", salary=250_000, work_format="remote",
+            city="Москва", country="RU", url="https://hh.ru/vacancy/10",
+            posted_at="2026-12-13", experience_months=36, description="", skills="",
+            employment="fulltime",
+        )
+        freelance_job = core.Vacancy(
+            id="tg:20", source="telegram", title="UX/UI дизайнер на проект лендинга",
+            company="@freelancechoice", grade=None, salary=80_000, work_format="unknown",
+            city=None, country=None, url="https://t.me/freelancechoice/20",
+            posted_at="2026-12-13", experience_months=None,
+            description="Формат работы: проектная занятость", skills="",
+            employment="freelance",
+        )
+
+        # 1. Обычный подписчик (chat_id=42): фриланс-заказы отсекаются, мастер остаётся 6-шаговым
+        regular = profile.blank()
+        regular.update({"roles": ["design.product"], "grades": ["senior"], "formats": ["remote"]})
+        self.assertIsNone(core.check(fulltime_job, profile.to_filters(regular)))
+        self.assertEqual(core.check(freelance_job, profile.to_filters(regular)), "employment")
+        reg_body, reg_kb = wizard.render("direction", regular, "setup", beta=False)
+        self.assertIn("Шаг 1 из 6. Направление", reg_body)
+        reg_settings_kb = wizard.settings_keyboard(False, regular, beta=False)
+        self.assertFalse(any(b["callback_data"] == "ed:employment" for r in reg_settings_kb for b in r))
+
+        # 2. Аккаунт Андрея (chat_id=341911274): старт с «Занятость» и короткая ветка 4 шага для фриланса
+        andrey_user = {"chat_id": 341911274, "profile": profile.blank(), "mode": "setup"}
+
+        def press_andrey(data):
+            telegram.handle_callback({
+                "id": "cb", "data": data,
+                "message": {"chat": {"id": 341911274}, "message_id": 55},
+            })
+            return edit.call_args.args[2:]
+
+        with patch.object(telegram, "_user", return_value=andrey_user), \
+             patch.object(telegram.store, "save_user"), \
+             patch.object(telegram.tg, "edit") as edit, \
+             patch.object(telegram.tg, "send"), \
+             patch.object(telegram.tg, "answer_callback"):
+            body, _ = press_andrey("onb:start")
+            self.assertIn("Шаг 1 из 7. Занятость", body)
+
+            body, _ = press_andrey("te:freelance")
+            self.assertIn("Шаг 1 из 4. Занятость", body)
+
+            body, _ = press_andrey("nx:employment")
+            self.assertIn("Шаг 2 из 4. Направление", body)
+
+            press_andrey("td:design")
+            body, _ = press_andrey("nx:direction")
+            self.assertIn("Шаг 3 из 4. Роли", body)
+
+            press_andrey("tr:design.product")
+            body, _ = press_andrey("nx:role")
+            self.assertIn("Шаг 4 из 4. Оплата", body)
+
+            body, kb = press_andrey("sk:salary")
+            self.assertIn("Проверь критерии", body)
+            self.assertIn("🧩 Занятость: фриланс и проекты", body)
+            self.assertNotIn("⚡️ Грейд:", body)
+            self.assertEqual(kb[0][0]["callback_data"], "search:find")
+
+        # 3. Фильтрация во фриланс-режиме и в режиме «Оба формата»
+        fl_filters = profile.to_filters(andrey_user["profile"])
+        self.assertEqual(core.check(fulltime_job, fl_filters), "employment")
+        self.assertIsNone(core.check(freelance_job, fl_filters))
+
+        andrey_user["profile"]["employment"] = "both"
+        andrey_user["profile"]["grades"] = ["senior"]
+        andrey_user["profile"]["formats"] = ["remote"]
+        both_filters = profile.to_filters(andrey_user["profile"])
+        self.assertIsNone(core.check(fulltime_job, both_filters))
+        self.assertIsNone(core.check(freelance_job, both_filters))
+        self.assertIn("фриланс / проект", core.build_digest([freelance_job]))
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import core
 from core import Vacancy
 
 API = "https://api.finder.work/api/v1/vacancies/"
@@ -93,6 +94,9 @@ def parse_vacancy(item: dict) -> Vacancy | None:
         (item.get("place") or {}).get("city")
     )
 
+    desc = (item.get("short_description") or "").strip()
+    emp = core.detect_employment(title, desc, item.get("employment_type"))
+
     return Vacancy(
         id=f"finder:{vacancy_id}",
         source="finder",
@@ -108,8 +112,9 @@ def parse_vacancy(item: dict) -> Vacancy | None:
         url=_origin(item) or f"https://finder.work/vacancies/{vacancy_id}",
         posted_at=str(item.get("publication_at") or "")[:10],
         experience_months=_EXPERIENCE.get(item.get("experience")),
-        description=(item.get("short_description") or "").strip(),
+        description=desc,
         skills="",
+        employment=emp,
     )
 
 

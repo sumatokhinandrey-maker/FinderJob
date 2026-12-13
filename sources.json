@@ -622,26 +622,33 @@
           "ux_jobs",
           "design_vacancy",
           "theyseeku",
+          "freelancechoice",
           "zarubezhom_jobs"
         ],
         "product": [
           "hireproproduct",
           "foranalysts",
           "normrabota",
+          "freelancechoice",
           "zarubezhom_jobs"
         ],
         "content": [
           "marketing_jobs",
+          "dnative_job",
+          "work_editor",
           "theyseeku",
+          "freelancechoice",
           "normrabota"
         ],
         "dev": [
           "geekjobs",
+          "freelancechoice",
           "zarubezhom_jobs",
           "normrabota"
         ],
         "sales": [
           "normrabota",
+          "freelancechoice",
           "zarubezhom_jobs"
         ],
         "hr": [
