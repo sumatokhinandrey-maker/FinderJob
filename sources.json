@@ -621,12 +621,15 @@
           "workindesign",
           "ux_jobs",
           "design_vacancy",
+          "zakaz_design",
           "theyseeku",
+          "vdhl_good",
           "freelancechoice",
           "zarubezhom_jobs"
         ],
         "product": [
           "hireproproduct",
+          "product_jobs",
           "foranalysts",
           "normrabota",
           "freelancechoice",
@@ -636,6 +639,8 @@
           "marketing_jobs",
           "dnative_job",
           "work_editor",
+          "textodromo",
+          "vdhl_good",
           "theyseeku",
           "freelancechoice",
           "normrabota"
@@ -648,6 +653,7 @@
         ],
         "sales": [
           "normrabota",
+          "vdhl_good",
           "freelancechoice",
           "zarubezhom_jobs"
         ],
@@ -659,6 +665,106 @@
           "normrabota",
           "zarubezhom_jobs"
         ]
+      }
+    },
+    "fl": {
+      "label": "FL.ru",
+      "status": "connected",
+      "route_kind": "rss_category",
+      "_note": "Официальные категорийные RSS-ленты https://www.fl.ru/rss/all.xml?category=<id>. Обходятся только при наличии beta-подписчиков с фриланс-режимом.",
+      "routes": {
+        "design": [
+          "2",
+          "3",
+          "9",
+          "11"
+        ],
+        "dev": [
+          "2",
+          "5"
+        ],
+        "content": [
+          "6",
+          "8",
+          "12"
+        ],
+        "product": [
+          "2",
+          "12",
+          "13"
+        ],
+        "sales": [
+          "12",
+          "13"
+        ],
+        "hr": [
+          "13"
+        ],
+        "finance": [
+          "13"
+        ]
+      }
+    },
+    "kwork": {
+      "label": "Kwork",
+      "status": "connected",
+      "route_kind": "category",
+      "_note": "Активные заказы заказчиков на kwork.ru/projects?c=<id> (первая страница без page=, соблюдаем robots.txt).",
+      "routes": {
+        "design": [
+          "15",
+          "7"
+        ],
+        "dev": [
+          "11"
+        ],
+        "content": [
+          "5",
+          "17",
+          "45"
+        ],
+        "product": [
+          "11",
+          "83"
+        ],
+        "sales": [
+          "45",
+          "83"
+        ],
+        "hr": [
+          "83"
+        ],
+        "finance": [
+          "83"
+        ]
+      }
+    },
+    "workspace": {
+      "label": "Workspace",
+      "status": "connected",
+      "route_kind": "rss",
+      "_note": "Официальный RSS открытых digital-тендеров https://workspace.ru/tenders/rss/.",
+      "routes": {
+        "design": ["all"],
+        "dev": ["all"],
+        "content": ["all"],
+        "product": ["all"],
+        "sales": ["all"]
+      }
+    },
+    "remotive": {
+      "label": "Remotive",
+      "status": "connected",
+      "route_kind": "api",
+      "_note": "Публичный JSON API Remotive — забираются только contract/freelance/part_time позиции.",
+      "routes": {
+        "design": ["all"],
+        "dev": ["all"],
+        "content": ["all"],
+        "product": ["all"],
+        "sales": ["all"],
+        "hr": ["all"],
+        "finance": ["all"]
       }
     }
   }

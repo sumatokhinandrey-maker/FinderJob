@@ -157,13 +157,18 @@ def parse_vacancy(url: str, html: str) -> Vacancy | None:
 
     title = _text(posting.get("title"))
 
+    emp, emp_kind = core.classify_employment(
+        title, description, posting.get("employmentType"), source="habr"
+    )
+    sal = _salary(posting)
+
     return Vacancy(
         id=f"habr:{vacancy_id}",
         source="habr",
         title=title,
         company=_text((posting.get("hiringOrganization") or {}).get("name")),
         grade=grade,
-        salary=_salary(posting),
+        salary=sal,
         work_format="remote" if remote else "office",
         city=_city(posting),
         country=None,
@@ -172,9 +177,11 @@ def parse_vacancy(url: str, html: str) -> Vacancy | None:
         experience_months=None,
         description=description,
         skills=_text(skills_match.group(1)) if skills_match else "",
-        employment=core.detect_employment(
-            title, description, posting.get("employmentType")
-        ),
+        employment=emp,
+        employment_kind=emp_kind,
+        budget_min=sal,
+        budget_currency="RUB",
+        budget_kind="monthly" if sal else "unknown",
     )
 
 

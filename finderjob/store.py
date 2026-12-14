@@ -47,6 +47,8 @@ USERS_KEY = "finderjob:users"
 POOL_KEY = "finderjob:pool"
 SENT_KEY = "finderjob:sent"
 DELIVERY_KEY = "finderjob:delivery"
+USER_LOCK_KEY = "finderjob:lock:user"
+DIAG_KEY = "finderjob:diag"
 
 
 class StoreError(RuntimeError):
@@ -162,6 +164,30 @@ def load_pool() -> tuple[list[dict], str | None]:
     return data.get("rows") or [], data.get("collected_at")
 
 
+def merge_pool(rows: list[dict], today: str) -> int:
+    """Подмешать свежие записи в сегодняшний запас, не затирая утренний штатный пул.
+
+    Если пул собран не сегодня — ничего не трогаем, чтобы не нарушить проверку
+    collected_at == today в send_prepared(). Возвращает число добавленных записей.
+    """
+    if not rows:
+        return 0
+    existing, collected_at = load_pool()
+    if not existing or collected_at != today:
+        return 0
+    by_id = {row.get("id"): row for row in existing if row.get("id")}
+    added = 0
+    for row in rows:
+        rid = row.get("id")
+        if not rid:
+            continue
+        if rid not in by_id:
+            added += 1
+        by_id[rid] = row
+    save_pool(list(by_id.values()), today)
+    return added
+
+
 LINKEDIN_KEY = "finderjob:linkedin"
 
 
@@ -211,8 +237,24 @@ def save_digest(chat_id: int | str, pages: list[str]) -> None:
     )
 
 
-def load_digest(chat_id: int | str) -> list[str]:
-    raw = _command("GET", f"finderjob:digest:{chat_id}")
+def save_digest_for_message(chat_id: int | str, message_id: int | str | None,
+                            pages: list[str]) -> None:
+    """Привязать страницы к конкретному сообщению, чтобы дневные фриланс-выпуски
+    не перезаписывали пагинацию утреннего дайджеста."""
+    if not message_id or len(pages) <= 1:
+        return
+    _command(
+        "SET", f"finderjob:digest:{chat_id}:{message_id}",
+        json.dumps(pages, ensure_ascii=False), "EX", 7 * 24 * 3600,
+    )
+
+
+def load_digest(chat_id: int | str, message_id: int | str | None = None) -> list[str]:
+    raw = None
+    if message_id is not None:
+        raw = _command("GET", f"finderjob:digest:{chat_id}:{message_id}")
+    if not raw:
+        raw = _command("GET", f"finderjob:digest:{chat_id}")
     if not raw:
         return []
     try:
@@ -273,6 +315,56 @@ def finish_delivery(chat_id: int | str, day: str, claim: str,
 
 def mark_delivery_sent(chat_id: int | str, day: str) -> None:
     _command("SET", f"{DELIVERY_KEY}:{day}:{chat_id}", "sent", "EX", 259200)
+
+
+def acquire_user_lock(chat_id: int | str, ttl: int = 120) -> str | None:
+    """Короткая блокировка на время обновления seen пользователя, чтобы
+    параллельные запуски основного и фриланс-workflow не перетёрли историю."""
+    token = secrets.token_hex(12)
+    key = f"{USER_LOCK_KEY}:{chat_id}"
+    if _command("SET", key, token, "EX", ttl, "NX") != "OK":
+        return None
+    return token
+
+
+def release_user_lock(chat_id: int | str, token: str | None) -> None:
+    if not token:
+        return
+    key = f"{USER_LOCK_KEY}:{chat_id}"
+    _command("EVAL", """
+        if redis.call('GET', KEYS[1]) == ARGV[1] then
+            return redis.call('DEL', KEYS[1])
+        end
+        return nil
+    """, 1, key, token)
+
+
+def save_diag(kind: str, payload: dict) -> None:
+    """Сохранить сводку последнего запуска (daily / freelance) на 14 дней."""
+    try:
+        _command(
+            "SET",
+            f"{DIAG_KEY}:{kind}",
+            json.dumps(payload, ensure_ascii=False),
+            "EX",
+            14 * 24 * 3600,
+        )
+    except Exception:
+        pass
+
+
+def load_diag(kind: str) -> dict | None:
+    try:
+        raw = _command("GET", f"{DIAG_KEY}:{kind}")
+    except Exception:
+        return None
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def all_users() -> list[dict]:

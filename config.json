@@ -37,7 +37,11 @@
   "lookback_days_by_source": {
     "designer": 21,
     "careerspace": 14,
-    "getmatch": 14
+    "getmatch": 14,
+    "fl": 7,
+    "kwork": 7,
+    "workspace": 14,
+    "remotive": 14
   },
   "max_pages_by_source": {
     "hirehi": 300

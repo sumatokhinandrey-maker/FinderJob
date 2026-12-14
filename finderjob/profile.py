@@ -82,6 +82,7 @@ def blank() -> dict:
         "grades": [],
         "salary_min": None,
         "salary_max": None,
+        "freelance_budget_min": None,
         "formats": [],
         "regions": [],
         "sources": [],
@@ -110,6 +111,8 @@ def step_filled(profile: dict, step: str) -> bool:
         return bool(profile.get("grades"))
     if step == "salary":
         return bool(profile.get("salary_min") or profile.get("salary_max"))
+    if step == "budget":
+        return bool(profile.get("freelance_budget_min"))
     if step == "format":
         return bool(profile.get("formats"))
     if step == "direction":
@@ -173,15 +176,16 @@ def to_filters(profile: dict) -> dict:
     allowed_emp = ["fulltime", "freelance"] if emp == "both" else [emp]
 
     if emp == "freelance":
-        # В чистой ветке фриланса корпоративный грейд, офис и гео-корзины не действуют,
-        # но сами поля профиля сохраняем на случай возврата в «В штат».
+        # В чистой ветке фриланса корпоративный грейд, офис, гео-корзины и штатная
+        # вилка не действуют, но сами поля профиля сохраняем на случай возврата в «В штат».
         return {
             "employment": allowed_emp,
             "grades": [],
             "roles": roles_of(profile),
             "sources": profile.get("sources") or [],
-            "salary_min": profile.get("salary_min"),
-            "salary_max": profile.get("salary_max"),
+            "salary_min": None,
+            "salary_max": None,
+            "freelance_budget_min": profile.get("freelance_budget_min"),
             "work_formats": {
                 "remote": True,
                 "hybrid": True,
@@ -201,6 +205,7 @@ def to_filters(profile: dict) -> dict:
         "sources": profile.get("sources") or [],
         "salary_min": profile.get("salary_min"),
         "salary_max": profile.get("salary_max"),
+        "freelance_budget_min": profile.get("freelance_budget_min") if emp == "both" else None,
         "work_formats": {
             **chosen,
             "regions": profile.get("regions") or [],
@@ -239,6 +244,13 @@ def describe_salary(profile: dict) -> str:
     return ANY_F
 
 
+def describe_freelance_budget(profile: dict) -> str:
+    low = profile.get("freelance_budget_min")
+    if low:
+        return f"от {_money(low)} ₽"
+    return ANY_F
+
+
 def describe_formats(profile: dict) -> str:
     return _named(profile.get("formats") or [], FORMATS)
 
@@ -270,25 +282,29 @@ def describe_regions(profile: dict) -> str:
     return _named(profile.get("regions") or [], REGIONS)
 
 
-def describe_sources(profile: dict) -> str:
+def describe_sources(profile: dict, *, beta: bool = False) -> str:
     from finderjob import wizard
 
     keys = set(profile.get("sources") or [])
-    defaults = set(wizard._default_sources())
+    defaults = set(wizard._default_sources(beta=beta))
     if not keys or keys == defaults:
         return "все"
     if defaults.issubset(keys):
         extra = [
             group["label"]
             for group in wizard.SOURCE_GROUPS.values()
-            if keys.intersection(group["sources"]) and not defaults.intersection(group["sources"])
+            if (beta or not group.get("beta_only"))
+            and keys.intersection(group["sources"])
+            and not defaults.intersection(group["sources"])
         ]
         return ", ".join(["все", *extra]) if extra else "все"
     selected = []
     for group in wizard.SOURCE_GROUPS.values():
+        if not beta and group.get("beta_only"):
+            continue
         if keys.intersection(group["sources"]):
             selected.append(group["label"])
-    return ", ".join(selected)
+    return ", ".join(selected) or "все"
 
 
 def describe_employment(profile: dict) -> str:
@@ -306,14 +322,15 @@ def summary(profile: dict, *, beta: bool = False) -> str:
     roles = escape(describe_roles(profile))
     raw_salary = describe_salary(profile).lower()
     salary = escape(raw_salary + (" ₽" if "от " in raw_salary or "до " in raw_salary else ""))
-    sources = escape(describe_sources(profile))
+    fl_budget = escape(describe_freelance_budget(profile).lower())
+    sources = escape(describe_sources(profile, beta=beta))
 
     if beta and is_freelance_only(profile):
         return (
             "<b>Фильтры</b>\n\n"
             f"• {roles}\n"
             f"🧩 Занятость: {escape(describe_employment(profile))}\n"
-            f"💰 Оплата: {salary}\n"
+            f"💰 Оплата: {fl_budget}\n"
             f"🔎 Источники: {sources}"
         )
 
@@ -329,12 +346,20 @@ def summary(profile: dict, *, beta: bool = False) -> str:
     ) or "любой"
 
     emp_line = f"🧩 Занятость: {escape(describe_employment(profile))}\n" if beta else ""
+    if beta and employment_of(profile) == "both":
+        money_block = (
+            f"💰 Вилка (штат): {salary}\n"
+            f"🪙 Бюджет (проекты): {fl_budget}\n"
+        )
+    else:
+        money_block = f"💰 Вилка: {salary}\n"
+
     body = (
         "<b>Фильтры</b>\n\n"
         f"• {roles}\n"
         f"{emp_line}"
         f"⚡️ Грейд: {grades}\n"
-        f"💰 Вилка: {salary}\n"
+        f"{money_block}"
         f"🏠 Формат: {escape(work)}\n"
         f"📍 Регион: {escape(region)}\n"
         f"🔎 Источники: {sources}"

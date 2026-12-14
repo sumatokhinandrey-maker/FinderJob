@@ -25,6 +25,9 @@ EVENTS = [
     ("city_typed", "вводили свой город"),
     ("digest_sent", "получили дайджест"),
     ("vacancies_sent", "вакансий отправлено"),
+    ("freelance_runs", "фриланс-запусков"),
+    ("freelance_digest_sent", "фриланс-дайджестов"),
+    ("freelance_sent", "фриланс-проектов отправлено"),
     ("stop", "отписались"),
 ]
 
@@ -89,6 +92,24 @@ def report(days: int = 7) -> str:
         f"Дайджестов отправлено: {total.get('digest_sent', 0)}",
         f"Вакансий в них: {total.get('vacancies_sent', 0)}",
     ]
+    if total.get("freelance_sent") or total.get("freelance_runs"):
+        lines.append(
+            f"Фриланс (beta): запусков {total.get('freelance_runs', 0)}, "
+            f"дайджестов {total.get('freelance_digest_sent', 0)}, "
+            f"проектов {total.get('freelance_sent', 0)}"
+        )
+
+    fl_diag = store.load_diag("freelance")
+    if fl_diag:
+        err_list = fl_diag.get("source_errors") or []
+        lines += [
+            "",
+            "<b>Последний фриланс-прогон (beta)</b>",
+            f"Время: {fl_diag.get('finished_at', '—')} ({fl_diag.get('duration_sec', 0)}с)",
+            f"Собрано: {fl_diag.get('collected_total', 0)} → уник. {fl_diag.get('unique_total', 0)} → "
+            f"после фильтра {fl_diag.get('after_filter_total', 0)} → доставлено {fl_diag.get('delivered_total', 0)}",
+            f"Ошибки источников: {len(err_list)}" + (f" ({', '.join(err_list[:3])})" if err_list else ""),
+        ]
 
     daily = by_day(days)
     active = {d: v for d, v in daily.items() if any(v.values())}

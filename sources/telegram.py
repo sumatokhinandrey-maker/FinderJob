@@ -28,6 +28,8 @@ import urllib.request
 
 import core
 from core import Vacancy
+from finderjob import budget as budget_mod
+from finderjob import diag, freelance_roles
 
 BASE = "https://t.me/s/"
 USER_AGENT = (
@@ -39,7 +41,10 @@ DELAY_SEC = 0.5
 # Каналы с открытым веб-предпросмотром. Проверено 09.09.2026:
 # @designoffers даёт 20 постов, @designhunters — 17.
 DEFAULT_ROUTES = ["designoffers", "designhunters"]
-FREELANCE_CHANNELS = {"freelancechoice"}
+# Каналы, в которых публикуются исключительно заказы (без штатных вакансий).
+# @freelancechoice смешивает [Свежая вакансия] и [Свежий проект], поэтому
+# его посты классифицируются по тексту, а не безусловно.
+FREELANCE_CHANNELS: set[str] = set()
 
 _POST_RE = re.compile(
     r'data-post="([^"]+)".*?'
@@ -59,11 +64,23 @@ _JOB_RE = re.compile(
     re.I,
 )
 
-# Резюме соискателей и рекламные посты про папки/тарифы размещения.
+# Резюме соискателей, реклама папок/курсов и редакционные посты-не-вакансии.
 _SKIP_POST_RE = re.compile(
     r"(#резюме|#ищуработу|#ищу_работу|#cv\b|\bищу работу\b|\bв поиске работы\b|"
     r"\bрассмотрю предложения\b|всё в одной папке|подборка каналов|"
-    r"размещение вакансий в )",
+    r"размещение вакансий в |\[свежий отч[её]т\]|\[свежий метод\]|"
+    r"\[свежая открытка\]|\[свежее фото\]|новый пакет вакансий|"
+    r"внимание,\s*мошенники|вакансия[^\n]{0,60}фейк)",
+    re.I,
+)
+
+# Служебные префиксы-бирки в начале постов (@freelancechoice, @zakaz_design и др.).
+_BRACKET_TAG_RE = re.compile(
+    r"^(?:\[(?:свежая вакансия|свежий проект|удал[её]нка|вакансия|проект|фриланс|заказ)\]\s*)+",
+    re.I,
+)
+_LABEL_LINE_RE = re.compile(
+    r"^[🌕🔥✨📌🚀⚡💬🗣\s]*(?:вакансия|объявление|заказ|проект|свежий проект|свежая вакансия)\s*[:!.]?$",
     re.I,
 )
 
@@ -119,35 +136,46 @@ def _pin_card(lines: list[str]) -> tuple[str, str | None, str | None] | None:
         city = raw_place.split(",")[0].strip() or None
     return title, company, city
 
+def _clean_candidate(line: str) -> str:
+    cleaned = _BRACKET_TAG_RE.sub("", line).strip()
+    cleaned = cleaned.lstrip("[#•—–-✨🚀🔥💚🎮🌕📌💬⚡ ").rstrip("]").strip()
+    return cleaned
+
+
 def _title_of(lines: list[str]) -> str | None:
-    """Название вакансии из поста.
+    """Название вакансии или задачи из поста.
 
-    Берём первую строку, где названа роль, а не просто первую непустую:
-    посты часто начинаются с приветствия, хештегов или болтовни
-    («опять вакансия... не устали?»).
-
-    Длинную строку не режем с начала, а берём окно вокруг слова роли —
-    иначе у «Дизайн-система Ozon Банка растёт и я ищу…» отрывается голова
-    и остаётся бессмыслица. Идеального заголовка тут не выйдет: посты
-    пишут люди свободным текстом, и это цена источника.
+    Пропускаем служебные строки-бирки («🌕 ВАКАНСИЯ», «[Свежий проект]»)
+    и чистые хештеги, чтобы заголовком становилась суть роли или задачи.
     """
-    candidates = [l.lstrip("#•—–-✨🚀🔥💚🎮 ").strip() for l in lines[:6]]
-    candidates = [c for c in candidates if len(c) >= 6 and not c.startswith("#")]
+    candidates: list[str] = []
+    for raw in lines[:8]:
+        if _LABEL_LINE_RE.match(raw.strip()):
+            continue
+        c = _clean_candidate(raw)
+        if len(c) >= 6 and not c.startswith("#"):
+            candidates.append(c)
     if not candidates:
         return None
 
     line = next((c for c in candidates if _ROLE_RE.search(c)), candidates[0])
-    line = re.sub(r"^(ищем|ищу|ищется|требуется|нужен|нужна|открыта вакансия|вакансия)\s+",
-                  "", line, flags=re.I)
+    line = re.sub(
+        r"^(?:а\s+ещ[её]\s+сейчас\s+|а\s+под\s+вечер\s*[-—–]?\s*)?"
+        r"(ищем|ищу|ищется|требуется|нужен|нужна|открыта вакансия|вакансия)\s+",
+        "",
+        line,
+        flags=re.I,
+    )
+    line = line.replace("#", "").strip()
 
-    if len(line) > 70:
+    if len(line) > 76:
         words = line.split()
         at = next((i for i, w in enumerate(words) if _ROLE_RE.search(w)), 0)
-        window = words[max(0, at - 4):at + 5]
+        window = words[max(0, at - 4):at + 6]
         line = " ".join(window)
         if max(0, at - 4) > 0:
             line = "…" + line
-    return line.strip(" .,;—–-") or None
+    return line.strip(" .,;—–-[]") or None
 
 
 # «Yope ищет Product Designer», «Principal Designer в 2ГИС» — имя компании
@@ -192,19 +220,36 @@ def collect(since: str, limit: int | None = None,
     out: list[Vacancy] = []
     seen_posts: set[str] = set()
     channels = list(dict.fromkeys(routes or DEFAULT_ROUTES))
+    raw_items = 0
+    ok_requests = 0
+    error_kinds: list[str] = []
+    sub_errors: list[str] = []
     for channel in channels:
         try:
             page = _fetch(BASE + channel)
-        except (urllib.error.URLError, TimeoutError) as exc:
-            print(f"  ! канал @{channel} не открылся: {exc}")
+        except Exception as exc:
+            kind, detail = diag.classify_exception(exc)
+            error_kinds.append(kind)
+            sub_errors.append(f"@{channel}: {kind} ({detail})")
+            print(f"  ! канал @{channel} не открылся [{kind}]: {detail}")
             continue
 
         found = _POST_RE.findall(page)
         if not found:
-            # Владелец выключил веб-предпросмотр — без авторизации не прочитать.
-            print(f"  ! у @{channel} нет публичного предпросмотра")
+            block = diag.detect_html_block(page)
+            if block:
+                error_kinds.append(diag.STATUS_BLOCKED)
+                sub_errors.append(f"@{channel}: blocked ({block})")
+                print(f"  ! канал @{channel} заблокирован: {block}")
+            else:
+                # Владелец выключил веб-предпросмотр или изменилась разметка.
+                error_kinds.append(diag.STATUS_PARSE_ERROR)
+                sub_errors.append(f"@{channel}: parse_error (нет публичного предпросмотра)")
+                print(f"  ! у @{channel} нет публичного предпросмотра")
             continue
 
+        ok_requests += 1
+        raw_items += len(found)
         for post_id, fragment, posted in found:
             if post_id in seen_posts or posted[:10] < since:
                 continue
@@ -227,10 +272,20 @@ def collect(since: str, limit: int | None = None,
                 company = _company_of(title, channel)
                 city = None
             seen_posts.add(post_id)
-            employment = (
-                "freelance"
-                if channel in FREELANCE_CHANNELS
-                else core.detect_employment(title, full)
+            if channel in FREELANCE_CHANNELS:
+                employment, emp_kind = "freelance", "one_off"
+            else:
+                employment, emp_kind = core.classify_employment(
+                    title, full, source="telegram"
+                )
+            if employment == "freelance" and freelance_roles.is_noise(title, full):
+                continue
+            default_bkind = "fixed" if employment == "freelance" else "monthly"
+            parsed_b = budget_mod.parse_budget(full, default_kind=default_bkind)
+            sal_val = (
+                parsed_b.min_amount
+                if (employment == "fulltime" and parsed_b.currency == "RUB" and parsed_b.kind == "monthly")
+                else None
             )
             out.append(Vacancy(
                 id=f"telegram:{post_id}",
@@ -238,7 +293,7 @@ def collect(since: str, limit: int | None = None,
                 title=title,
                 company=company,
                 grade=None,
-                salary=None,
+                salary=sal_val,
                 work_format=_format_of(full),
                 city=city,
                 country=None,
@@ -248,6 +303,22 @@ def collect(since: str, limit: int | None = None,
                 description=full[:2000],
                 skills="",
                 employment=employment,
+                employment_kind=emp_kind,
+                budget_min=parsed_b.min_amount,
+                budget_max=parsed_b.max_amount,
+                budget_currency=parsed_b.currency,
+                budget_kind=parsed_b.kind,
+                published_ts=posted.strip() if len(posted) >= 19 else None,
             ))
         time.sleep(DELAY_SEC)
-    return out[:limit] if limit else out
+    result = out[:limit] if limit else out
+    diag.summarize_batches(
+        "telegram",
+        items=len(result),
+        raw_items=raw_items,
+        ok_requests=ok_requests,
+        total_requests=len(channels),
+        error_kinds=error_kinds,
+        sub_errors=sub_errors,
+    )
+    return result

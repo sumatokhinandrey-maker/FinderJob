@@ -1,0 +1,83 @@
+name: Фриланс-проекты (beta)
+
+# Лёгкий дневной сбор новых фриланс-проектов в 14:00 и 19:00 МСК.
+# Утренний выпуск 09:00 остаётся за daily.yml.
+# Работает строго для beta-пользователей с режимом freelance / both;
+# при отсутствии новых объявлений ничего не отправляет.
+
+on:
+  schedule:
+    - cron: "0 11 * * *"   # 14:00 МСК
+    - cron: "0 16 * * *"   # 19:00 МСК
+  workflow_dispatch:
+    inputs:
+      slot:
+        description: "Слот МСК (auto / 14 / 19)"
+        type: choice
+        options: [auto, "14", "19"]
+        default: auto
+      dry_run:
+        description: "Контрольный запуск без отправки и без записи в Redis"
+        type: boolean
+        default: true
+      all_roles:
+        description: "Обойти все 7 направлений (только с dry_run для аудита качества)"
+        type: boolean
+        default: false
+      dump_artifact:
+        description: "Сохранить JSON-срез качества как artifact"
+        type: boolean
+        default: false
+      probe:
+        description: "Дополнительно прогнать диагностику источников и finder.work 403"
+        type: boolean
+        default: false
+
+concurrency:
+  group: finderjob-freelance
+  cancel-in-progress: false
+
+jobs:
+  freelance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Проверить фриланс-источники и finder.work с раннера
+        if: inputs.probe
+        run: python3 -u probe_sources.py --freelance
+      - name: Собрать и доставить новые фриланс-проекты
+        env:
+          KV_REST_API_URL: ${{ secrets.KV_REST_API_URL }}
+          KV_REST_API_TOKEN: ${{ secrets.KV_REST_API_TOKEN }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          SLOT: ${{ inputs.slot || 'auto' }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          ALL_ROLES: ${{ inputs.all_roles }}
+          DUMP_ARTIFACT: ${{ inputs.dump_artifact }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          FLAGS="--slot ${SLOT:-auto}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            FLAGS="$FLAGS --force-window"
+          fi
+          if [ "$DRY_RUN" = "true" ]; then
+            FLAGS="$FLAGS --dry-run"
+          fi
+          if [ "$ALL_ROLES" = "true" ] && [ "$DRY_RUN" = "true" ]; then
+            FLAGS="$FLAGS --all-roles"
+          fi
+          if [ "$DUMP_ARTIFACT" = "true" ]; then
+            FLAGS="$FLAGS --dump-json freelance_quality_dump.json"
+          fi
+          python3 -u freelance_sync.py $FLAGS
+      - name: Загрузить срез качества
+        if: inputs.dump_artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: freelance-quality-dump
+          path: freelance_quality_dump.json
+          retention-days: 7

@@ -27,7 +27,9 @@ import urllib.request
 from datetime import datetime
 
 import core
-from core import Vacancy
+from core import Vacancy, replace
+from finderjob import budget as budget_mod
+from finderjob import diag
 
 RSS = "https://hh.ru/search/vacancy/rss"
 USER_AGENT = "JobResearchBot/0.1 (personal job digest; +https://github.com/)"
@@ -133,11 +135,29 @@ def parse_item(item: str, work_format: str, employment: str = "fulltime") -> Vac
         match = pattern.search(description)
         return match.group(1).strip() if match else None
 
-    published = _tag(item, "pubDate")[:10]
+    raw_pub = _tag(item, "pubDate").strip()
+    published = raw_pub[:10]
     try:
         datetime.strptime(published, "%Y-%m-%d")
     except ValueError:
         published = ""
+    published_ts = raw_pub if len(raw_pub) >= 19 and published else None
+
+    raw_salary = field(_SALARY_RE) or ""
+    sal_num = _salary(raw_salary)
+    parsed_b = (
+        budget_mod.parse_budget(f"Оплата: {raw_salary}", default_kind="monthly")
+        if raw_salary
+        else budget_mod.Budget()
+    )
+    if employment == "freelance":
+        emp, emp_kind = "freelance", "project"
+        # Уточняем, если в тексте явно почасовая или парт-тайм
+        _, detected_kind = core.classify_employment(title, description, source="hh")
+        if detected_kind in ("hourly", "part_time", "contract", "one_off", "retainer"):
+            emp_kind = detected_kind
+    else:
+        emp, emp_kind = core.classify_employment(title, description, source="hh")
 
     return Vacancy(
         id=f"hh:{link.rsplit('/', 1)[-1]}",
@@ -145,7 +165,7 @@ def parse_item(item: str, work_format: str, employment: str = "fulltime") -> Vac
         title=title,
         company=field(_COMPANY_RE) or "",
         grade=_grade(title),
-        salary=_salary(field(_SALARY_RE) or ""),
+        salary=sal_num,
         work_format=work_format,
         city=field(_CITY_RE),
         country=None,
@@ -154,36 +174,46 @@ def parse_item(item: str, work_format: str, employment: str = "fulltime") -> Vac
         experience_months=None,
         description=description,
         skills="",
-        employment=(
-            "freelance"
-            if employment == "freelance"
-            else core.detect_employment(title, description)
-        ),
+        employment=emp,
+        employment_kind=emp_kind,
+        budget_min=parsed_b.min_amount,
+        budget_max=parsed_b.max_amount,
+        budget_currency=parsed_b.currency,
+        budget_kind=parsed_b.kind,
+        published_ts=published_ts,
     )
 
 
 def collect(since: str, limit: int | None = None,
             routes: list[str] | None = None,
             areas: list[int] | None = None,
-            freelance_routes: list[str] | None = None) -> list[Vacancy]:
+            freelance_routes: list[str] | None = None,
+            fulltime: bool = True) -> list[Vacancy]:
     """Лента отдаёт 20 свежих на запрос и не листается, поэтому since здесь
     не работает — новизну определяет память о показанном.
 
     areas — страны: каждая отдаёт свои 20 свежих, то есть лишняя страна это
     лишние вакансии, а не лишние страницы одной выдачи.
     """
-    seen: set[str] = set()
-    vacancies: list[Vacancy] = []
+    by_id: dict[str, Vacancy] = {}
+    order: list[str] = []
     queries = routes or DEFAULT_ROUTES
     places = areas or [AREA_RUSSIA]
-    requests = [
-        (q, {"work_format": code}, fmt, area, "fulltime")
-        for area in places
-        for q in queries
-        for code, fmt in FORMATS.items()
-    ]
+    requests = []
+    if fulltime:
+        requests.extend(
+            (q, {"work_format": code}, fmt, area, "fulltime")
+            for area in places
+            for q in queries
+            for code, fmt in FORMATS.items()
+        )
     for q in list(dict.fromkeys(freelance_routes or [])):
         requests.append((q, {"employment": "project"}, "remote", AREA_RUSSIA, "freelance"))
+
+    raw_items = 0
+    ok_requests = 0
+    error_kinds: list[str] = []
+    sub_errors: list[str] = []
 
     for index, (query, extra_param, work_format, area, employment) in enumerate(requests):
         params = urllib.parse.urlencode(
@@ -193,16 +223,59 @@ def collect(since: str, limit: int | None = None,
             body = _fetch(f"{RSS}?{params}")
         except Exception as exc:
             place = AREAS.get(area, area)
-            print(f"  ! hh не отдал «{query}» ({work_format}, {place}): {exc}")
+            kind, detail = diag.classify_exception(exc)
+            error_kinds.append(kind)
+            sub_errors.append(f"{query} ({employment}): {kind} ({detail})")
+            print(f"  ! hh не отдал «{query}» ({work_format}, {place}) [{kind}]: {detail}")
             continue
 
-        for item in _ITEM_RE.findall(body):
+        if "<rss" not in body[:600].lower() and "<item>" not in body[:4000].lower():
+            block = diag.detect_html_block(body)
+            if block:
+                error_kinds.append(diag.STATUS_BLOCKED)
+                sub_errors.append(f"{query}: blocked ({block})")
+                print(f"  ! hh «{query}» заблокирован: {block}")
+                continue
+            error_kinds.append(diag.STATUS_PARSE_ERROR)
+            sub_errors.append(f"{query}: parse_error (не RSS-ответ)")
+            print(f"  ! hh «{query}» вернул не RSS")
+            continue
+
+        ok_requests += 1
+        items = _ITEM_RE.findall(body)
+        raw_items += len(items)
+        for item in items:
             vacancy = parse_item(item, work_format, employment=employment)
-            if vacancy and vacancy.id not in seen:
-                seen.add(vacancy.id)
-                vacancies.append(vacancy)
+            if not vacancy:
+                continue
+            if not fulltime and since and vacancy.posted_at and vacancy.posted_at < since:
+                continue
+            prev = by_id.get(vacancy.id)
+            if prev is None:
+                by_id[vacancy.id] = vacancy
+                order.append(vacancy.id)
+            elif prev.employment != vacancy.employment and prev.employment != "both":
+                # Одна вакансия на hh.ru пришла и по work_format=REMOTE/HYBRID,
+                # и по employment=project — сохраняем оба режима, не теряя её для фриланса.
+                fl_kind = (
+                    vacancy.employment_kind
+                    if vacancy.employment == "freelance"
+                    else prev.employment_kind
+                ) or "project"
+                by_id[vacancy.id] = replace(prev, employment="both", employment_kind=fl_kind)
 
         if index < len(requests) - 1:
             time.sleep(DELAY_SEC)
 
-    return vacancies[:limit] if limit else vacancies
+    vacancies = [by_id[vid] for vid in order]
+    result = vacancies[:limit] if limit else vacancies
+    diag.summarize_batches(
+        "hh",
+        items=len(result),
+        raw_items=raw_items,
+        ok_requests=ok_requests,
+        total_requests=len(requests),
+        error_kinds=error_kinds,
+        sub_errors=sub_errors,
+    )
+    return result

@@ -26,6 +26,7 @@ import urllib.request
 
 import core
 from core import Vacancy
+from finderjob import diag
 
 API = "https://api.finder.work/api/v1/vacancies/"
 USER_AGENT = (
@@ -95,7 +96,10 @@ def parse_vacancy(item: dict) -> Vacancy | None:
     )
 
     desc = (item.get("short_description") or "").strip()
-    emp = core.detect_employment(title, desc, item.get("employment_type"))
+    emp, emp_kind = core.classify_employment(
+        title, desc, item.get("employment_type"), source="finder"
+    )
+    sal = item.get("salary_from") or None
 
     return Vacancy(
         id=f"finder:{vacancy_id}",
@@ -104,7 +108,7 @@ def parse_vacancy(item: dict) -> Vacancy | None:
         company=((item.get("company") or {}).get("title") or "").strip(),
         grade=None,
         # Ноль у них значит «не указана», а не «платим ноль».
-        salary=item.get("salary_from") or None,
+        salary=sal,
         # Про офис и гибрид лента молчит: известна только удалёнка.
         work_format="remote" if item.get("distant_work") else "unknown",
         city=city,
@@ -115,6 +119,10 @@ def parse_vacancy(item: dict) -> Vacancy | None:
         description=desc,
         skills="",
         employment=emp,
+        employment_kind=emp_kind,
+        budget_min=sal,
+        budget_currency="RUB",
+        budget_kind="monthly" if sal else "unknown",
     )
 
 
@@ -127,22 +135,43 @@ def collect(since: str, limit: int | None = None,
     queries = list(dict.fromkeys(routes or []))
     seen: set[str] = set()
     vacancies = []
+    raw_items = 0
+    ok_requests = 0
+    error_kinds: list[str] = []
+    sub_errors: list[str] = []
 
     for query in queries:
         for page in range(MAX_PAGES):
             try:
                 data = _fetch(query, page * PAGE)
             except urllib.error.HTTPError as exc:
-                print(f"  ! finder не отдал «{query}»: {exc}")
+                kind, detail = diag.classify_exception(exc)
+                error_kinds.append(kind)
+                sub_errors.append(f"{query}: {kind} ({detail})")
+                print(f"  ! finder не отдал «{query}» [{kind}]: {detail}")
                 if exc.code == 403:
                     # Устойчивый отказ по IP/WAF — не тратим полторы минуты на все запросы.
+                    diag.summarize_batches(
+                        "finder",
+                        items=len(vacancies),
+                        raw_items=raw_items,
+                        ok_requests=ok_requests,
+                        total_requests=max(1, len(queries)),
+                        error_kinds=error_kinds,
+                        sub_errors=sub_errors,
+                    )
                     return vacancies
                 break
             except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-                print(f"  ! finder не отдал «{query}»: {exc}")
+                kind, detail = diag.classify_exception(exc)
+                error_kinds.append(kind)
+                sub_errors.append(f"{query}: {kind} ({detail})")
+                print(f"  ! finder не отдал «{query}» [{kind}]: {detail}")
                 break
 
+            ok_requests += 1
             items = data.get("items") or []
+            raw_items += len(items)
             for item in items:
                 if item.get("archived_at"):
                     continue
@@ -160,7 +189,17 @@ def collect(since: str, limit: int | None = None,
         time.sleep(DELAY_SEC)
 
     vacancies.sort(key=lambda v: v.posted_at, reverse=True)
-    return vacancies[:limit] if limit else vacancies
+    result = vacancies[:limit] if limit else vacancies
+    diag.summarize_batches(
+        "finder",
+        items=len(result),
+        raw_items=raw_items,
+        ok_requests=ok_requests,
+        total_requests=max(1, len(queries)),
+        error_kinds=error_kinds,
+        sub_errors=sub_errors,
+    )
+    return result
 
 
 if __name__ == "__main__":

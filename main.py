@@ -19,7 +19,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import date, timedelta
+import time
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).parent
@@ -27,10 +28,10 @@ sys.path.insert(0, str(ROOT))
 
 import core  # noqa: E402
 from finderjob import profile as prof  # noqa: E402
-from finderjob import daily, stats, store, taxonomy  # noqa: E402
-from sources import (ats, careerspace, companies, designer, finder,  # noqa: E402
-                     friendwork, getmatch, habr, hh, hirehi, linkedin,
-                     telegram)
+from finderjob import daily, diag, stats, store, taxonomy  # noqa: E402
+from sources import (ats, careerspace, companies, designer, finder, fl,  # noqa: E402
+                     friendwork, getmatch, habr, hh, hirehi, kwork, linkedin,
+                     remotive, telegram, workspace)
 
 
 def load_env() -> None:
@@ -71,6 +72,7 @@ def main() -> int:
     args = parser.parse_args()
 
     load_env()
+    run_started = time.monotonic()
 
     if args.stats:
         print(core.to_plain(stats.report(days=14)))
@@ -143,6 +145,7 @@ def main() -> int:
 
     print(f"Собираю вакансии с {since}…")
     vacancies = []
+    source_diags: list[diag.SourceDiag] = []
     for name, key, source in (("hirehi", "hirehi", hirehi),
                               ("finder", "finder", finder), ("habr", "habr", habr),
                               ("careerspace", "careerspace", careerspace),
@@ -152,10 +155,17 @@ def main() -> int:
                               ("доски компаний", "ats", ats),
                               ("linkedin", "linkedin", linkedin),
                               ("friend.work", "friendwork", friendwork),
-                              ("telegram", "telegram", telegram)):
+                              ("telegram", "telegram", telegram),
+                              ("fl.ru", "fl", fl),
+                              ("kwork", "kwork", kwork),
+                              ("workspace", "workspace", workspace),
+                              ("remotive", "remotive", remotive)):
         own = windows.get(key)
         start = (date.today() - timedelta(days=own)).isoformat() if own else since
-        plan = routes.get(key)
+        if key in core.FREELANCE_ONLY_SOURCES:
+            plan = freelance_routes.get(key)
+        else:
+            plan = routes.get(key)
         if not plan:
             # Источник по этим профессиям ничего не отдаёт — ходить незачем.
             continue
@@ -165,23 +175,49 @@ def main() -> int:
                 extra["areas"] = config["hh_areas"]
             if freelance_routes.get("hh"):
                 extra["freelance_routes"] = freelance_routes["hh"]
-        try:
-            found = source.collect(start, limit=args.limit or caps.get(key),
-                                   routes=plan, **extra)
-        except Exception as exc:
-            # Упавший источник не должен ронять рассылку целиком:
-            # лучше дайджест по одной площадке, чем молчание.
-            print(f"  ! {name} не отдал вакансии: {exc}")
-            continue
-        print(f"Найдено на {name}: {len(found)}" + (f" (окно {own} дней)" if own else ""))
+        found, sd = diag.run_source(
+            key,
+            lambda s=source, st=start, lim=args.limit or caps.get(key), pl=plan, ex=extra: (
+                s.collect(st, limit=lim, routes=pl, **ex)
+            ),
+        )
+        source_diags.append(sd)
+        note = f"окно {own}д" if own else ""
+        print(diag.format_source_line(name, sd, note=note))
         vacancies += found
 
+    collected_total = len(vacancies)
     vacancies = core.fill_grades(vacancies)
     before = len(vacancies)
     vacancies = core.dedupe(vacancies)
     if before != len(vacancies):
         print(f"Склеено дублей между источниками: {before - len(vacancies)}")
     print(f"Всего вакансий: {len(vacancies)}")
+    fl_pool = [
+        v for v in vacancies
+        if getattr(v, "employment", "fulltime") in ("freelance", "both")
+    ]
+    fl_by_src: dict[str, int] = {}
+    if fl_pool:
+        by_kind: dict[str, int] = {}
+        with_budget = 0
+        for v in fl_pool:
+            fl_by_src[v.source] = fl_by_src.get(v.source, 0) + 1
+            ek = v.employment_kind or "project"
+            by_kind[ek] = by_kind.get(ek, 0) + 1
+            if v.budget_min is not None or v.budget_max is not None:
+                with_budget += 1
+        src_str = ", ".join(f"{k}: {c}" for k, c in sorted(fl_by_src.items(), key=lambda x: -x[1]))
+        kind_str = ", ".join(f"{k}: {c}" for k, c in sorted(by_kind.items(), key=lambda x: -x[1]))
+        print(f"Фриланс-пул: {len(fl_pool)} (с бюджетом: {with_budget}; источники: {src_str}; виды: {kind_str})")
+
+    source_errors = [
+        f"{sd.source}:{sd.status}" + (f"({sd.detail})" if sd.detail else "")
+        for sd in source_diags
+        if sd.status not in (diag.STATUS_OK, diag.STATUS_EMPTY)
+    ]
+    if source_errors:
+        print(f"Ошибки источников ({len(source_errors)}): " + "; ".join(source_errors))
 
     if args.json:
         (ROOT / "last_run.json").write_text(core.to_json(vacancies), "utf-8")
@@ -200,20 +236,33 @@ def main() -> int:
         # подборку новому подписчику сразу после мастера настройки.
         store.save_pool(core.to_rows(vacancies), daily.moscow_day())
         print("Запас вакансий обновлён")
+        store.save_diag("daily", {
+            "finished_at": datetime.now(daily.MOSCOW).strftime("%Y-%m-%d %H:%M МСК"),
+            "duration_sec": round(time.monotonic() - run_started, 1),
+            "collected_total": collected_total,
+            "unique_total": len(vacancies),
+            "freelance_unique": len(fl_pool),
+            "freelance_by_source": fl_by_src,
+            "sources": [sd.to_dict() for sd in source_diags],
+            "source_errors": source_errors,
+        })
 
     if args.prepare:
-        print("Подготовка завершена; подписчикам ничего не отправлено")
+        elapsed = round(time.monotonic() - run_started, 1)
+        print(f"Подготовка завершена за {elapsed}с; подписчикам ничего не отправлено")
         return 0
     if args.send_prepared:
         daily.send_prepared()
         return 0
 
     sent = 0
+    metrics: dict = {}
     for user in users:
         try:
             sent += daily.deliver(user, vacancies,
                                   cap=config.get("max_per_digest", 0),
-                                  dry_run=args.dry_run)
+                                  dry_run=args.dry_run,
+                                  metrics=metrics)
         except Exception as exc:
             # Один упавший подписчик не должен ронять рассылку остальным.
             # Чаще всего это «bot was blocked by the user».
@@ -224,7 +273,8 @@ def main() -> int:
         # упади мы раньше, догоняющий запуск должен взяться за дело.
         store.mark_sent(today)
 
-    print(f"\nВсего отправлено вакансий: {sent}")
+    elapsed = round(time.monotonic() - run_started, 1)
+    print(f"\nВсего отправлено вакансий: {sent} (длительность запуска: {elapsed}с)")
     if args.dry_run:
         print("dry-run: ничего не отправлено, память не тронута")
     return 0

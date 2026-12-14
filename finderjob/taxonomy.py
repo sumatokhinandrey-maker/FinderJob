@@ -78,6 +78,30 @@ def match(title: str, role_keys: list[str]) -> str | None:
     return None
 
 
+def match_vacancy(vacancy: object, role_keys: list[str], *, for_freelance: bool = False) -> str | None:
+    """Подобрать роль для вакансии или фриланс-проекта.
+
+    Для штатных вакансий (for_freelance=False) поведение не меняется:
+    сверяется строго заголовок (match). Для фриланс-проектов используется
+    детерминированный скоринг по заголовку, описанию, категории источника
+    и отрицательным маркерам.
+    """
+    title = getattr(vacancy, "title", "") or ""
+    if not for_freelance:
+        return match(title, role_keys)
+
+    from finderjob import freelance_roles
+
+    return freelance_roles.match_freelance(
+        title,
+        getattr(vacancy, "description", "") or "",
+        getattr(vacancy, "category", "") or "",
+        role_keys,
+        exact_matcher=match,
+        all_keys=all_role_keys(),
+    )
+
+
 # Короткое латинское слово ищем только целиком: как кусок оно сидит внутри
 # чужих слов — «ui» в acquisition, guide, build, «ux» в luxury и linux,
 # «ios» в studios, «qa» в aqua. Так рекрутёр EverAI попадал в продуктовый

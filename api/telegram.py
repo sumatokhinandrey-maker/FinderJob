@@ -45,12 +45,18 @@ def first_digest(user: dict) -> None:
     vacancies = core.fill_grades(core.from_rows(rows))
     passed, _ = core.apply_filters(vacancies, prof.to_filters(user["profile"]))
     seen = user.get("seen") or {}
-    fresh = core.cap_source(core.only_new(passed, seen))
+    seen_fp = user.get("seen_fp") or {}
+    fresh = core.cap_source(core.only_new(passed, seen, seen_fp))
 
     beta = core.is_beta(user["chat_id"])
-    pages = core.build_pages(fresh, prof.roles_of(user["profile"]), beta=beta)
+    prefer_fl = prof.is_freelance_only(user["profile"])
+    pages = core.build_pages(
+        fresh, prof.roles_of(user["profile"]), beta=beta, prefer_freelance=prefer_fl
+    )
     store.save_digest(user["chat_id"], pages)
-    tg.send(user["chat_id"], pages[0], core.digest_keyboard(0, len(pages), beta=beta))
+    msg_id = tg.send(user["chat_id"], pages[0], core.digest_keyboard(0, len(pages), beta=beta))
+    if beta and isinstance(msg_id, int):
+        store.save_digest_for_message(user["chat_id"], msg_id, pages)
     if collected_at == daily.moscow_day():
         store.mark_delivery_sent(user["chat_id"], collected_at)
     stats.track("digest_sent")
@@ -59,7 +65,11 @@ def first_digest(user: dict) -> None:
     today = date.today().isoformat()
     for vacancy in fresh:
         seen[vacancy.id] = today
-    user["seen"] = seen
+        if core._uses_fp_dedupe(vacancy):
+            seen_fp[core.fingerprint_key(vacancy)] = today
+    user["seen"] = core.trim_seen(seen)
+    if seen_fp:
+        user["seen_fp"] = core.trim_seen(seen_fp)
     store.save_user(user)
 
 
@@ -75,14 +85,55 @@ def _open_step(user: dict, step: str, mode: str) -> None:
 
 
 def _typed(user: dict, text: str) -> None:
-    """Текстом больше не отвечают ни на один шаг: зарплата выбирается
-    кнопками-порогами, город заменён регионом. Кто-то мог застать старый
-    шаг открытым — просто возвращаем карточку мастера."""
+    """Обработка текстового ввода: сейчас используется для «Своя сумма» бюджета."""
     step = user["awaiting"]
+    beta = core.is_beta(user["chat_id"])
+    if step == "budget":
+        amount = wizard.parse_custom_budget(text)
+        if amount is None:
+            body, keyboard = wizard.render_budget_input(error=True)
+            _show(user, body, keyboard)
+            return
+        user["awaiting"] = None
+        if user.get("mode") == "edit":
+            profile = user.get("draft_profile") or user["profile"]
+            profile["freelance_budget_min"] = amount
+            user["profile"] = profile
+            user.pop("draft_profile", None)
+            user["step"] = None
+            if user.get("pending_first_search"):
+                user["mode"] = "review"
+                body, keyboard = wizard.render_review(profile, beta=beta)
+                store.save_user(user)
+                _show(user, body, keyboard)
+            else:
+                body, keyboard = wizard.render_settings(profile, beta=beta)
+                store.save_user(user)
+                _show(user, body, keyboard)
+                first_digest(user)
+            return
+        user["profile"]["freelance_budget_min"] = amount
+        following = wizard.next_step("budget", user["profile"], beta=beta)
+        user["step"] = following
+        if following:
+            body, keyboard = wizard.render(following, user["profile"], "setup", beta=beta)
+            store.save_user(user)
+            _show(user, body, keyboard)
+        else:
+            setup_review = not user.get("pending_first_search")
+            user["pending_first_search"] = True
+            user["mode"] = "review"
+            body, keyboard = wizard.render_review(user["profile"], beta=beta)
+            store.save_user(user)
+            _show(user, body, keyboard)
+            if setup_review:
+                _restore_menu(user)
+        return
+
     user["awaiting"] = None
     store.save_user(user)
     body, keyboard = wizard.render(
-        step, user["profile"], user.get("mode", "setup"), beta=core.is_beta(user["chat_id"])
+        step, user["profile"], user.get("mode", "setup"), beta=beta
     )
     _show(user, body, keyboard)
 
@@ -211,7 +262,7 @@ def _turn_page(chat_id: int, message_id: int | None, where: str) -> None:
     except ValueError:
         return
 
-    pages = store.load_digest(chat_id)
+    pages = store.load_digest(chat_id, message_id)
     if not pages or not 0 <= index < len(pages):
         return
     tg.edit(chat_id, message_id, pages[index],
@@ -355,6 +406,10 @@ def handle_callback(callback: dict) -> None:
         else:
             body, keyboard = wizard.render(user["step"], profile, "edit", beta=beta)
 
+    elif data == "bi:budget":
+        user["awaiting"] = "budget"
+        body, keyboard = wizard.render_budget_input(error=False)
+
     elif data.startswith("ca:"):
         user["awaiting"] = None
         body, keyboard = wizard.render(data[3:], profile, user.get("mode", "setup"), beta=beta)
@@ -375,7 +430,7 @@ def handle_callback(callback: dict) -> None:
             body, keyboard = wizard.render(earlier, profile, "setup", beta=beta)
 
     elif data.startswith("nx:") or data.startswith("sk:"):
-        wizard.apply(data, {"profile": profile})
+        wizard.apply(data, {"profile": profile, "beta": beta})
         step = data[3:]
         user["awaiting"] = None
         if user.get("mode") == "edit":
@@ -408,7 +463,7 @@ def handle_callback(callback: dict) -> None:
     else:
         if user.get("mode") == "edit" and user.get("draft_profile"):
             profile = user["draft_profile"]
-        notice = wizard.apply(data, {"profile": profile})
+        notice = wizard.apply(data, {"profile": profile, "beta": beta})
         step = user.get("step") or wizard.first_step(beta=beta)
         body, keyboard = wizard.render(step, profile, user.get("mode", "setup"), beta=beta)
 

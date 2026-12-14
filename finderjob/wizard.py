@@ -18,13 +18,14 @@ from finderjob import taxonomy
 
 STEPS = ["direction", "role", "grade", "salary", "format", "region"]
 BETA_FULL_STEPS = ["employment", *STEPS]
-FREELANCE_STEPS = ["employment", "direction", "role", "salary"]
+FREELANCE_STEPS = ["employment", "direction", "role", "budget"]
 BETA_DIRECTIONS = {"sales", "hr", "finance"}
 
 # Слово согласуется с существительным шага: «Зарплата — любая», но
 # «Формат работы — любой». У grade и direction кнопки нет вовсе.
 SKIP_LABEL = {
     "salary": "Любая",
+    "budget": "Любая",
     "format": "Выбрать всё",
 }
 
@@ -38,6 +39,11 @@ SOURCE_GROUPS = {
     },
     "hh": {"label": "hh.ru", "sources": ["hh"]},
     "telegram": {"label": "Telegram", "sources": ["telegram"]},
+    "freelance_boards": {
+        "label": "Биржи фриланса",
+        "sources": ["fl", "kwork", "workspace", "remotive"],
+        "beta_only": True,
+    },
     "linkedin": {"label": "LinkedIn", "sources": ["linkedin"]},
 }
 
@@ -62,9 +68,9 @@ MENU_BUTTON_TEXT = "Фильтры"
 MENU_BUTTON_TEXTS = (MENU_BUTTON_TEXT, "🎛️ Фильтры")  # старый fallback ещё может быть на экране
 MENU_VERSION = 3
 
-# Пороги зарплаты. Нижняя граница, а не вилка: верхняя отсекала бы и тех,
-# кто платит больше потолка, — на этом уже обжигались.
+# Пороги зарплаты для штата и минимального бюджета для проектов.
 SALARY_STEPS = [100_000, 150_000, 200_000, 250_000]
+BUDGET_STEPS = [5_000, 10_000, 25_000, 50_000, 100_000]
 
 QUESTIONS = {
     "employment": "<b>Шаг 1 из 7. Занятость</b>\n\nКакую работу присылать?",
@@ -74,6 +80,11 @@ QUESTIONS = {
     "salary": (
         "<b>Шаг 4 из 6. Вилка</b>\n\n"
         "Выбери минимальную зарплату. Вакансии без указанной вилки останутся."
+    ),
+    "budget": (
+        "<b>Шаг 4 из 4. Оплата</b>\n\n"
+        "Выбери минимальный бюджет проекта. Заказы без указанной суммы, "
+        "почасовые и валютные ставки останутся."
     ),
     "format": "<b>Шаг 5 из 6. Формат</b>\n\nГде готов работать? Можно выбрать несколько.",
     "region": (
@@ -102,12 +113,15 @@ def _rows(buttons: list[dict], per_row: int = 2) -> list[list[dict]]:
     return [buttons[i : i + per_row] for i in range(0, len(buttons), per_row)]
 
 
-def _all_sources() -> list[str]:
-    return [k for k, v in taxonomy.sources().items() if v.get("status") == "connected"]
+def _all_sources(*, beta: bool = False) -> list[str]:
+    return [
+        k for k, v in taxonomy.sources().items()
+        if v.get("status") == "connected" and (beta or k not in core.FREELANCE_ONLY_SOURCES)
+    ]
 
 
-def _default_sources() -> list[str]:
-    return [k for k in _all_sources() if k not in core.OPT_IN_SOURCES]
+def _default_sources(*, beta: bool = False) -> list[str]:
+    return [k for k in _all_sources(beta=beta) if k not in core.OPT_IN_SOURCES]
 
 
 def _toggle_from_all(profile: dict, field: str, value: str, everything: list[str]) -> None:
@@ -126,11 +140,11 @@ def _toggle_from_all(profile: dict, field: str, value: str, everything: list[str
     profile[field] = [] if not current else current
 
 
-def _set_sources(profile: dict, selected: list[str]) -> bool:
+def _set_sources(profile: dict, selected: list[str], *, beta: bool = False) -> bool:
     """Не даём снять все источники; пустой список значит базовый набор без opt-in."""
     if not selected:
         return False
-    profile["sources"] = [] if set(selected) == set(_default_sources()) else selected
+    profile["sources"] = [] if set(selected) == set(_default_sources(beta=beta)) else selected
     return True
 
 
@@ -240,11 +254,14 @@ def keyboard(step: str, profile: dict, mode: str, *, beta: bool = False) -> list
         # Рядом с каждой площадкой — что она даст именно по твоим профессиям.
         # Без этого можно выбрать фронтенд вместе с designer.ru и ждать
         # вакансий, которых оттуда не будет никогда.
-        chosen = profile.get("sources") or _default_sources()
+        chosen = profile.get("sources") or _default_sources(beta=beta)
         fits = taxonomy.coverage(prof.roles_of(profile))
+        all_avail = set(_all_sources(beta=beta))
         buttons = []
         for group, body in SOURCE_GROUPS.items():
-            available = [key for key in body["sources"] if key in _all_sources()]
+            if not beta and body.get("beta_only"):
+                continue
+            available = [key for key in body["sources"] if key in all_avail]
             if not available:
                 continue
             selected = [key for key in available if key in chosen]
@@ -271,6 +288,24 @@ def keyboard(step: str, profile: dict, mode: str, *, beta: bool = False) -> list
             )
             for value in SALARY_STEPS
         ]
+        return _rows(buttons) + _tail(step, profile, mode, beta=beta)
+
+    if step == "budget":
+        current = profile.get("freelance_budget_min")
+        buttons = [
+            _button(
+                f"{CHECK if current == value else ''}от {value // 1000} 000 ₽",
+                f"tb:{value}",
+            )
+            for value in BUDGET_STEPS
+        ]
+        is_custom = bool(current and current not in BUDGET_STEPS)
+        custom_label = (
+            f"{CHECK}Своя: от {prof._money(current)} ₽"
+            if is_custom
+            else "Своя сумма"
+        )
+        buttons.append(_button(custom_label, "bi:budget"))
         return _rows(buttons) + _tail(step, profile, mode, beta=beta)
 
     if step == "format":
@@ -300,7 +335,20 @@ def settings_keyboard(
         return [
             [_filter_button("Занятость", "ed:employment", "employment"),
              _filter_button("Профессия", "ed:direction", "profession")],
-            [_filter_button("Оплата", "ed:salary", "salary"),
+            [_filter_button("Оплата", "ed:budget", "salary"),
+             _filter_button("Источники", "ed:more", "sources")],
+            [_button("Сбросить", "reset:ask")],
+            close_row,
+        ]
+    if beta and profile is not None and prof.employment_of(profile) == "both":
+        return [
+            [_filter_button("Занятость", "ed:employment", "employment"),
+             _filter_button("Профессия", "ed:direction", "profession")],
+            [_filter_button("Грейд", "ed:grade", "grade"),
+             _filter_button("Вилка (штат)", "ed:salary", "salary")],
+            [_filter_button("Бюджет (проекты)", "ed:budget", "salary"),
+             _filter_button("Формат", "ed:format", "format")],
+            [_filter_button("Регион", "ed:region", "region"),
              _filter_button("Источники", "ed:more", "sources")],
             [_button("Сбросить", "reset:ask")],
             close_row,
@@ -348,13 +396,7 @@ def input_keyboard(step: str) -> list[list[dict]]:
 
 
 def render(step: str, profile: dict, mode: str, *, beta: bool = False) -> tuple[str, list[list[dict]]]:
-    if beta and prof.is_freelance_only(profile) and step == "salary":
-        body = (
-            "<b>Шаг 4 из 4. Оплата</b>\n\n"
-            "Выбери минимальный бюджет или ставку. Заказы без указанной суммы останутся."
-        )
-    else:
-        body = QUESTIONS[step]
+    body = QUESTIONS[step]
     if mode == "setup":
         steps = steps_for(profile, beta=beta)
         if step in steps:
@@ -363,6 +405,38 @@ def render(step: str, profile: dict, mode: str, *, beta: bool = False) -> tuple[
     else:
         body = re.sub(r"Шаг \d+ из \d+[.·] ", "", body, count=1)
     return body, keyboard(step, profile, mode, beta=beta)
+
+
+def render_budget_input(*, error: bool = False) -> tuple[str, list[list[dict]]]:
+    hint = (
+        "Не получилось разобрать сумму. Напиши число в рублях, например <code>15000</code> или <code>30к</code>."
+        if error
+        else "Напиши минимальный бюджет проекта в рублях, например <code>15000</code> или <code>30к</code>."
+    )
+    return f"<b>Своя сумма бюджета</b>\n\n{hint}", input_keyboard("budget")
+
+
+def parse_custom_budget(text: str) -> int | None:
+    """Разобрать пользовательский ввод вроде «15000», «15 000 ₽», «30к», «30 тыс»."""
+    cleaned = (text or "").strip().lower().replace("\u00a0", " ")
+    m = re.match(
+        r"^(?:от\s+)?(\d[\d\s]*(?:[.,]\d+)?)\s*(тыс\.?|т\.?\s*р\.?|k|к|₽|руб\.?|р\.?)?$",
+        cleaned,
+    )
+    if not m:
+        return None
+    raw_num = m.group(1).replace(" ", "").replace(",", ".")
+    unit = (m.group(2) or "").strip()
+    try:
+        val = float(raw_num)
+    except ValueError:
+        return None
+    if unit.startswith(("тыс", "т", "k", "к")):
+        val *= 1000
+    amount = int(round(val))
+    if 500 <= amount <= 10_000_000:
+        return amount
+    return None
 
 
 def render_settings(
@@ -401,6 +475,7 @@ CLEARS = {
     "role": ["roles"],
     "grade": ["grades"],
     "salary": ["salary_min", "salary_max"],
+    "budget": ["freelance_budget_min"],
     "format": ["formats"],
     "region": ["regions"],
     "sources": ["sources"],
@@ -426,12 +501,13 @@ def skip(step: str, profile: dict) -> None:
         ]
         return
     for field in CLEARS.get(step, []):
-        profile[field] = None if field.startswith("salary") else []
+        profile[field] = None if (field.startswith("salary") or field.endswith("_min")) else []
 
 
-def apply(data: str, user: dict) -> str | None:
+def apply(data: str, user: dict, *, beta: bool = False) -> str | None:
     """Применяем нажатие к профилю. Переходы между шагами делает вызывающий."""
     profile = user["profile"]
+    is_beta = beta or bool(user.get("beta")) or core.is_beta(user.get("chat_id"))
 
     if data == "all:role":
         skip("role", profile)
@@ -453,23 +529,23 @@ def apply(data: str, user: dict) -> str | None:
     elif data.startswith("trg:"):
         _toggle_from_all(profile, "regions", data[4:], [v for v, _ in prof.REGIONS])
     elif data.startswith("tsrc:"):
-        current = profile.get("sources") or _default_sources()
+        current = profile.get("sources") or _default_sources(beta=is_beta)
         updated = list(current)
         _toggle(updated, data[5:])
-        if not _set_sources(profile, updated):
+        if not _set_sources(profile, updated, beta=is_beta):
             return "Оставь включённым хотя бы один источник."
     elif data.startswith("tsrcgrp:"):
         group = SOURCE_GROUPS.get(data[8:])
         if group:
-            available = [key for key in group["sources"] if key in _all_sources()]
-            current = profile.get("sources") or _default_sources()
+            available = [key for key in group["sources"] if key in _all_sources(beta=is_beta)]
+            current = profile.get("sources") or _default_sources(beta=is_beta)
             if all(key in current for key in available):
                 updated = [key for key in current if key not in available]
-                if not _set_sources(profile, updated):
+                if not _set_sources(profile, updated, beta=is_beta):
                     return "Оставь включённой хотя бы одну группу источников."
             else:
                 updated = list(dict.fromkeys(current + available))
-                _set_sources(profile, updated)
+                _set_sources(profile, updated, beta=is_beta)
     elif data.startswith("tr:"):
         _toggle(profile.setdefault("roles", []), data[3:])
     elif data.startswith("tg:"):
@@ -482,6 +558,11 @@ def apply(data: str, user: dict) -> str | None:
         value = int(data[3:])
         profile["salary_min"] = None if profile.get("salary_min") == value else value
         profile["salary_max"] = None
+    elif data.startswith("tb:"):
+        value = int(data[3:])
+        profile["freelance_budget_min"] = (
+            None if profile.get("freelance_budget_min") == value else value
+        )
     elif data.startswith("sk:"):
         skip(data[3:], profile)
     return None
