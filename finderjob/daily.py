@@ -128,12 +128,15 @@ def deliver(user: dict, vacancies: list, cap: int = 0,
 
     store.save_digest(user["chat_id"], pages)
     msg_id = tg.send(user["chat_id"], digest, core.digest_keyboard(0, len(pages), beta=beta))
-    if beta and isinstance(msg_id, int):
-        store.save_digest_for_message(user["chat_id"], msg_id, pages)
     if claim:
-        # Ставим отметку сразу после ответа Telegram: ошибки статистики или
-        # сохранения seen не должны превращаться в повторное сообщение.
+        # Ставим отметку сразу после ответа Telegram: ошибки пагинации, статистики
+        # или сохранения seen не должны превращаться в повторное сообщение.
         store.finish_delivery(user["chat_id"], moscow_day(), claim, True)
+    if beta and isinstance(msg_id, int):
+        try:
+            store.save_digest_for_message(user["chat_id"], msg_id, pages)
+        except Exception as exc:
+            print(f"  ! не сохранены страницы пагинации {user['chat_id']}:{msg_id}: {exc}")
     if track:
         stats.track("digest_sent")
         stats.track("vacancies_sent", len(fresh))
@@ -174,16 +177,28 @@ def send_prepared() -> tuple[int, int]:
         if not claim:
             continue
         user_lock = store.acquire_user_lock(chat_id)
+        if not user_lock:
+            store.finish_delivery(chat_id, today, claim, False)
+            print(f"  ! профиль {chat_id} занят параллельной отправкой — повторим позже")
+            continue
         try:
             current_user = store.load_user(chat_id) or user
             count = deliver(current_user, vacancies, config.get("max_per_digest", 0),
                             claim=claim, track=False)
         except Exception as exc:
             print(f"  ! не доставлено {chat_id}: {exc}")
-            store.finish_delivery(chat_id, today, claim, False)
+            # finish_delivery(False) через Lua-скрипт снимет замок только если
+            # deliver() ещё не успел перевести его в 'sent'.
+            try:
+                store.finish_delivery(chat_id, today, claim, False)
+            except Exception as lock_exc:
+                print(f"  ! не удалось снять замок {chat_id}: {lock_exc}")
             continue
         finally:
-            store.release_user_lock(chat_id, user_lock)
+            try:
+                store.release_user_lock(chat_id, user_lock)
+            except Exception as lock_exc:
+                print(f"  ! не удалось снять user_lock {chat_id}: {lock_exc}")
         sent_users += 1
         sent_vacancies += count
     if sent_users:

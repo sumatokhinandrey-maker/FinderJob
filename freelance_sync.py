@@ -244,11 +244,18 @@ def deliver_freelance(
             return len(fresh)
 
         from finderjob import tg
+        sent_ok = False
         msg_id = tg.send(chat_id, digest, core.digest_keyboard(0, len(pages), beta=True))
-        if isinstance(msg_id, int):
-            store.save_digest_for_message(chat_id, msg_id, pages)
+        sent_ok = True
         if claim:
+            # Фиксируем доставку сразу после ответа Telegram: последующие сбои
+            # сохранения пагинации или профиля не должны вызывать повторную отправку.
             store.finish_delivery(chat_id, slot_key, claim, True)
+        if isinstance(msg_id, int):
+            try:
+                store.save_digest_for_message(chat_id, msg_id, pages)
+            except Exception as exc:
+                print(f"  ! не сохранены страницы пагинации {chat_id}:{msg_id}: {exc}")
 
         for vacancy in fresh:
             seen[vacancy.id] = day
@@ -258,12 +265,18 @@ def deliver_freelance(
         store.save_user(current)
         return len(fresh)
     except Exception:
-        if not dry_run and claim:
-            store.finish_delivery(chat_id, slot_key, claim, False)
+        if not dry_run and claim and not locals().get("sent_ok"):
+            try:
+                store.finish_delivery(chat_id, slot_key, claim, False)
+            except Exception as exc:
+                print(f"  ! не удалось снять замок слота {slot_key}: {exc}")
         raise
     finally:
         if not dry_run and user_lock:
-            store.release_user_lock(chat_id, user_lock)
+            try:
+                store.release_user_lock(chat_id, user_lock)
+            except Exception as exc:
+                print(f"  ! не удалось снять user_lock {chat_id}: {exc}")
 
 
 def build_quality_dump(projects: list[core.Vacancy]) -> dict:
@@ -399,9 +412,12 @@ def main() -> int:
         print(f"Срез качества сохранён в {args.dump_json}")
 
     if not args.dry_run and projects:
-        added_pool = store.merge_pool(core.to_rows(projects), today)
-        if added_pool:
-            print(f"Подмешано в сегодняшний пул: +{added_pool}")
+        try:
+            added_pool = store.merge_pool(core.to_rows(projects), today)
+            if added_pool:
+                print(f"Подмешано в сегодняшний пул: +{added_pool}")
+        except Exception as exc:
+            print(f"  ! не удалось подмешать проекты в пул: {exc}")
 
     metrics: dict = {}
     for user in beta_users:

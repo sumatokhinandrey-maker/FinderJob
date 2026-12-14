@@ -639,6 +639,86 @@ class FreelanceWorkflowAndDiagnosticsTests(unittest.TestCase):
         self.assertEqual(tg_src._title_of(["🌕 ОБЪЯВЛЕНИЕ Требуется дизайнер анимации"]), "дизайнер анимации")
         self.assertIsNotNone(tg_src._SKIP_POST_RE.search("Дайджест выходного дня 💬"))
 
+    def test_recovery_after_failed_and_partial_delivery_and_lock_contention(self):
+        redis = _MemRedis()
+        day = daily.moscow_day()
+        user = {
+            "chat_id": 341911274,
+            "username": "andrey",
+            "profile": {
+                "employment": "freelance",
+                "directions": ["design"],
+                "roles": ["design.web"],
+                "sources": [],
+            },
+            "seen": {},
+            "seen_fp": {},
+        }
+        p1 = self._proj("fl:501", "Сделать лендинг на Tilda")
+        p2 = self._proj("fl:502", "Редизайн сайта в Figma")
+
+        with patch.object(store, "_command", side_effect=redis.command):
+            store.save_user(user)
+
+            # 1. Сбой tg.send: замки снимаются, seen не тронут, повтор успешно доставляет
+            with patch("finderjob.tg.send", side_effect=RuntimeError("Telegram 502")):
+                with self.assertRaises(RuntimeError):
+                    freelance_sync.deliver_freelance(
+                        store.load_user(341911274), [p1], day=day, slot="14"
+                    )
+            self.assertNotIn(f"{store.DELIVERY_KEY}:{day}:fl:14:341911274", redis.values)
+            self.assertNotIn(f"{store.USER_LOCK_KEY}:341911274", redis.values)
+            self.assertEqual(store.load_user(341911274)["seen"], {})
+
+            # Повторная попытка того же слота после сбоя — успешно доставляет p1
+            with patch("finderjob.tg.send", return_value=2001) as send_ok, \
+                 patch.object(store, "save_digest_for_message", side_effect=store.StoreError("Redis blip")):
+                # 2. Частичный сбой save_digest_for_message после успешного tg.send:
+                # слот всё равно фиксируется 'sent' и seen сохраняется (нет дубля и потерь)
+                count = freelance_sync.deliver_freelance(
+                    store.load_user(341911274), [p1], day=day, slot="14"
+                )
+            self.assertEqual(count, 1)
+            send_ok.assert_called_once()
+            self.assertEqual(redis.values.get(f"{store.DELIVERY_KEY}:{day}:fl:14:341911274"), "sent")
+            self.assertIn("fl:501", store.load_user(341911274)["seen"])
+            self.assertNotIn(f"{store.USER_LOCK_KEY}:341911274", redis.values)
+
+            # 3. Занятый user_lock: слот 19 отпускает свой claim (не залипает),
+            # после освобождения user_lock повторно доставляет p2 без потерь
+            held_token = store.acquire_user_lock(341911274)
+            self.assertIsNotNone(held_token)
+            with patch("finderjob.tg.send", return_value=2002) as send_blocked:
+                c_busy = freelance_sync.deliver_freelance(
+                    store.load_user(341911274), [p1, p2], day=day, slot="19"
+                )
+            self.assertEqual(c_busy, 0)
+            send_blocked.assert_not_called()
+            # claim слота 19 снят — не блокирует повторный запуск!
+            self.assertNotIn(f"{store.DELIVERY_KEY}:{day}:fl:19:341911274", redis.values)
+            store.release_user_lock(341911274, held_token)
+
+            # 4. Частичный сбой save_user после успешного tg.send в слоте 19:
+            # слот НЕ откатывается (остаётся 'sent'), user_lock снимается, дубль невозможен
+            with patch("finderjob.tg.send", return_value=2003) as send_19, \
+                 patch.object(store, "save_user", side_effect=store.StoreError("Redis down")):
+                with self.assertRaises(store.StoreError):
+                    freelance_sync.deliver_freelance(
+                        store.load_user(341911274), [p1, p2], day=day, slot="19"
+                    )
+            send_19.assert_called_once()
+            self.assertEqual(redis.values.get(f"{store.DELIVERY_KEY}:{day}:fl:19:341911274"), "sent")
+            self.assertNotIn(f"{store.USER_LOCK_KEY}:341911274", redis.values)
+            # Повторный запуск слота 19 не шлёт дубль
+            with patch("finderjob.tg.send") as send_dup:
+                self.assertEqual(
+                    freelance_sync.deliver_freelance(
+                        store.load_user(341911274), [p1, p2], day=day, slot="19"
+                    ),
+                    0,
+                )
+                send_dup.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
