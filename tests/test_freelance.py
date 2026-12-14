@@ -607,6 +607,38 @@ class FreelanceWorkflowAndDiagnosticsTests(unittest.TestCase):
         self.assertEqual(age["hours_median"], 2.5)
         self.assertEqual(age["today_count"], 2)
 
+    def test_quality_audit_regressions_fixed(self):
+        # 1. Год вроде «с 2018 года» не должен парситься как бюджет 2018 ₽
+        b = budget_mod.parse_budget(
+            "Удалённо, оплата в USD или RUB Embacy — дизайн-партнёр с 2018 года 300+ проектов",
+            default_kind="fixed",
+        )
+        self.assertIsNone(b.min_amount)
+        self.assertIsNone(b.max_amount)
+
+        # 2. Ложноположительные из production-аудита отсечены, релевантные спасены
+        def m(title: str, desc: str, cat: str, roles: list[str]) -> str | None:
+            v = self._proj("t:1", title, desc=desc)
+            v = core.replace(v, category=cat)
+            return taxonomy.match_vacancy(v, roles, for_freelance=True)
+
+        self.assertIsNone(m("Автомобильный копирайтер", "", "", ["dev.mobile"]))
+        self.assertEqual(m("Автомобильный копирайтер", "", "", ["content.copywriter"]), "content.copywriter")
+        self.assertIsNone(m("Видео в нейросети на 3.5 минуты в стиле gta6", "", "Аудио, видео, съемка", ["dev.ml"]))
+        self.assertEqual(m("Видео в нейросети на 3.5 минуты в стиле gta6", "", "Аудио, видео, съемка", ["design.motion"]), "design.motion")
+        self.assertIsNone(m("Интеграция 1С с e-com площадками и честным знаком", "этикетки и маркетплейсы", "разработка и поддержка 1c", ["design.graphic"]))
+        self.assertEqual(m("Интеграция 1С с e-com площадками и честным знаком", "", "разработка и поддержка 1c", ["dev.backend"]), "dev.backend")
+        self.assertIsNone(m("Амбассадор бренда «Бухгалтерия Сервис»", "", "", ["finance.accounting"]))
+        self.assertIsNone(m("сценарист покерных Reels", "сценарии для Reels", "", ["design.motion"]))
+        self.assertEqual(m("сценарист покерных Reels", "сценарии для Reels", "", ["content.copywriter"]), "content.copywriter")
+        self.assertEqual(m("Разработка сайта-каталога лифтового оборудования", "", "проектирование сайта, программирование сайта", ["dev.fullstack"]), "dev.fullstack")
+        self.assertEqual(m("Senior+ Digital Designers в Embacy", "брендинг, сайт, дизайн-система, UI", "", ["design.product", "design.web"]), "design.product")
+        self.assertEqual(m("Контекстолог", "", "", ["content.paid"]), "content.paid")
+
+        # 3. Чистка префикса «ОБЪЯВЛЕНИЕ Требуется ...» и отсев «Дайджест выходного дня»
+        self.assertEqual(tg_src._title_of(["🌕 ОБЪЯВЛЕНИЕ Требуется дизайнер анимации"]), "дизайнер анимации")
+        self.assertIsNotNone(tg_src._SKIP_POST_RE.search("Дайджест выходного дня 💬"))
+
 
 if __name__ == "__main__":
     unittest.main()

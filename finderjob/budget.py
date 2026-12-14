@@ -82,6 +82,11 @@ _BUDGET_LABEL_RE = re.compile(
     re.I,
 )
 
+_NON_MONEY_AFTER_RE = re.compile(
+    r"^\s*(?:год(?:а|у|ов|ы)?\b|лет\b|г\.(?!\s*р)|проект\w*|стран\w*|клиент\w*|человек\w*|сотрудник\w*|позици\w*|минут\w*|секунд\w*|\+)",
+    re.I,
+)
+_YEAR_BEFORE_RE = re.compile(r"(?:\bс|\bв|\bза)\s*$", re.I)
 # Минимально правдоподобная фиксированная сумма в рублях:
 # на FL.ru заказчики ставят «10 ₽» или «100 ₽» как заглушку для договорного бюджета.
 MIN_FIXED_RUB = 500
@@ -154,12 +159,23 @@ def _parse_chunk(chunk: str, default_kind: str, require_currency: bool) -> Budge
         span_end = min(len(chunk), m.end() + 28)
         span_start = max(0, m.start() - 24)
         around = chunk[span_start:span_end]
+        after = chunk[m.end():span_end]
+        before = chunk[span_start:m.start()]
 
         currency = _detect_currency(pre_cur, post_cur, m.group(0))
         if not currency:
             if require_currency:
                 continue
+            # Без явной валюты не берём числа далеко от метки («оплата в USD ... с 2018 года»)
+            # и числа с единицами вроде «2018 года», «300+ проектов», «40 стран».
+            if m.start() > 28:
+                continue
+            if _NON_MONEY_AFTER_RE.match(after):
+                continue
             currency = "RUB"
+        elif _NON_MONEY_AFTER_RE.match(after) and not pre_cur and (post_cur or "").lower().startswith("р"):
+            # Защита от случайного «2018 г.» / «2008 р.»
+            continue
 
         # Если второе число имеет «к/тыс», а первое маленькое («50-100к»),
         # масштабируем и первое тоже.
@@ -172,6 +188,10 @@ def _parse_chunk(chunk: str, default_kind: str, require_currency: bool) -> Budge
 
         v1 = _to_int(n1_raw, k1)
         v2 = _to_int(n2_raw, k2) if n2_raw else None
+
+        # Год вроде «с 2018 года» без явной валюты не считаем бюджетом.
+        if not pre_cur and not post_cur and v1 is not None and 1990 <= v1 <= 2035 and _YEAR_BEFORE_RE.search(before):
+            continue
 
         kind = _detect_kind(around, default_kind)
         if kind == "yearly":

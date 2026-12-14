@@ -141,6 +141,9 @@ def collect(
             error_kinds.append(kind)
             sub_errors.append(f"cat={cat_id}: {kind} ({detail})")
             print(f"  ! fl.ru category={cat_id} не отдала ленту [{kind}]: {detail}")
+            if isinstance(exc, urllib.error.HTTPError) and exc.code == 403 and ok_requests == 0:
+                # Устойчивый IP-блок DDoS-Guard — не тратим ~15с на остальные категории.
+                break
             continue
 
         block = diag.detect_html_block(xml)
